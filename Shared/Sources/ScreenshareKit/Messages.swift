@@ -1,8 +1,10 @@
 import Foundation
 
 /// Bump when the wire format changes. 3: `scroll` can carry the finger position.
-/// 4: TLS-PSK on every connection, pairing with a code, and the `auth`/`paired` messages (see Framing.swift).
-public let protocolVersion = 4
+/// 4: TLS-PSK on every connection, pairing with a code, and the `auth`/`paired` messages.
+/// 5: pairing by numeric comparison (X25519, commit-reveal, a 6-digit code shown on both screens) and
+/// the `pair*` messages; `paired` and `Auth.pairing` are gone (see Framing.swift).
+public let protocolVersion = 5
 public let bonjourServiceType = "_screenshare._tcp"
 
 /// How the phone's screen is divided. `split` shows two windows, one per half of an unfolded
@@ -98,28 +100,62 @@ public struct InputEvent: Codable, Equatable, Sendable {
     }
 }
 
-/// Sender → receiver, the first message on every connection: which Mac this is, and proof that it
-/// holds the key for this connection (see `PairingCrypto.proof`). `pairing` says the key is the
-/// one-time pairing key rather than this Mac's long-term key.
+/// Sender → receiver, the first message on a connection to a paired phone: which Mac this is, and
+/// proof that it holds its long-term key on this exact connection (see `PairingCrypto.proof`).
 public struct Auth: Codable, Equatable, Sendable {
     public var macID: String
     public var macName: String
-    public var pairing: Bool
     public var proof: Data
 
-    public init(macID: String, macName: String, pairing: Bool, proof: Data) {
+    public init(macID: String, macName: String, proof: Data) {
         self.macID = macID
         self.macName = macName
-        self.pairing = pairing
         self.proof = proof
     }
 }
 
+/// Sender → receiver, the first message on a pairing connection: the Mac commits to its X25519
+/// public key and nonce (`PairingCrypto.commitment`) before it sees the phone's.
+public struct PairStart: Codable, Equatable, Sendable {
+    public var macID: String
+    public var macName: String
+    public var commitment: Data
+
+    public init(macID: String, macName: String, commitment: Data) {
+        self.macID = macID
+        self.macName = macName
+        self.commitment = commitment
+    }
+}
+
+/// Receiver → sender, answering `pairStart`: the phone's X25519 public key and nonce.
+public struct PairKey: Codable, Equatable, Sendable {
+    public var phoneID: String
+    public var phoneName: String
+    public var publicKey: Data
+    public var nonce: Data
+
+    public init(phoneID: String, phoneName: String, publicKey: Data, nonce: Data) {
+        self.phoneID = phoneID
+        self.phoneName = phoneName
+        self.publicKey = publicKey
+        self.nonce = nonce
+    }
+}
+
 public enum ControlMessage: Codable, Equatable, Sendable {
-    /// Sender → receiver, first message on a connection.
+    /// Sender → receiver, first message on a connection to a paired phone.
     case auth(Auth)
-    /// Receiver → sender, answering a pairing `auth`: the long-term key for this Mac from now on.
-    case paired(phoneID: String, phoneName: String, key: Data)
+    /// Pairing (see `PairingSession`). Sender → receiver: commit, then reveal.
+    case pairStart(PairStart)
+    /// Receiver → sender.
+    case pairKey(PairKey)
+    /// Sender → receiver: the key and nonce the commitment was for.
+    case pairReveal(publicKey: Data, nonce: Data)
+    /// Either way: this side's user tapped Match (a key-confirmation tag).
+    case pairConfirm(tag: Data)
+    /// Either way: this side's user tapped Doesn't match, or a check failed. Pairing is over.
+    case pairReject
     /// Receiver → sender, once the sender is authenticated.
     case hello(Hello)
     /// Receiver → sender, whenever the phone folds, unfolds or rotates.
@@ -130,6 +166,14 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     /// Receiver → sender.
     case input(InputEvent)
     case requestKeyframe(paneID: Int)
+
+    /// One of the pairing messages.
+    public var isPairing: Bool {
+        switch self {
+        case .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject: return true
+        case .auth, .hello, .layout, .streamStarted, .streamStopped, .input, .requestKeyframe: return false
+        }
+    }
 }
 
 public enum VideoCodec: UInt8, Sendable {

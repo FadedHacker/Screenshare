@@ -1,41 +1,59 @@
 import Foundation
 
-// Wire format (protocol 4): [u32 big-endian length of everything after it][u8 type][payload].
+// Wire format (protocol 5): [u32 big-endian length of everything after it][u8 type][payload].
 // Control messages are JSON; video is binary so frames aren't inflated.
 //
-// Transport and handshake
-// -----------------------
+// Transport
+// ---------
 // The phone (receiver) listens and advertises `_screenshare._tcp` over Bonjour. Its TXT record is
 // `PhoneAdvert`: `id` (stable random phone ID, hex), `v` (protocolVersion) and, only while it's open
-// to pairing, `ps` (the 16-byte salt of the current pairing code, hex). The Mac (sender) connects.
+// to pairing, `pp=1`. The Mac (sender) connects.
 //
 // Every connection is TLS 1.2 with a pre-shared key, cipher suite
-// TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, no session tickets. There is no plaintext mode, so a
-// device without a key can't get past the handshake. The phone's listener holds one PSK per paired
-// Mac (identity = Mac ID, key = that Mac's 32-byte long-term key) plus, while it's open to pairing,
-// the pairing PSK (identity "pair").
+// TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256 only, no session tickets. The pin fails closed:
+// parameters can't be built without it, and a handshake that negotiates any other suite is closed
+// before it's used. There is no plaintext mode. The phone's listener holds one PSK per paired Mac
+// (identity = Mac ID, key = that Mac's 256-bit long-term key) plus, only while it's open to pairing,
+// the public pairing PSK (identity "pair", key = SHA-256("screenshare public pairing psk 5")). That
+// one is known to everyone, so it authenticates nothing; pairing is authenticated inside the app
+// protocol, below. `exporter` is the connection's 32-byte TLS exporter value (RFC 5705, label
+// "EXPORTER-screenshare-auth"), the same on both ends of one TLS session and on no other.
 //
-// Pairing (first connect):
-//  1. The phone shows a random 6-digit code and advertises a fresh random salt. The code is never sent.
-//  2. The user types the code on the Mac. Both sides compute
-//     pairingKey = HKDF-SHA256(ikm: code, salt: salt, info: "screenshare pairing key 1|" + phoneID), 32 bytes.
-//  3. The Mac connects with PSK (pairingKey, "pair"). A wrong code fails the TLS handshake; the phone
-//     counts it (3 per code, then the code is dropped and a lockout starts: 30 s, doubling, up to 1 h).
-//  4. Mac → phone: `auth(macID, macName, pairing: true, proof)`, with
-//     proof = HMAC-SHA256(key: pairingKey, "screenshare auth 1|" + exporter + macID), where exporter is
-//     the connection's 32-byte TLS exporter value (RFC 5705, label "EXPORTER-screenshare-auth").
-//  5. Phone → Mac: `paired(phoneID, phoneName, key)` with a new random 32-byte long-term key. Both store
-//     it in the Keychain. The phone closes pairing (the code is used up) and sends `hello` on the same
-//     connection; later connects use the long-term key.
+// Pairing (first connect): numeric comparison, as in Bluetooth Secure Simple Pairing
+//  1. The Mac connects with the public pairing PSK. Each side makes an ephemeral X25519 key pair
+//     and a 32-byte random nonce.
+//  2. Mac → phone: `pairStart(macID, macName, commitment)`, commitment = SHA-256("screenshare commit 5|" ‖ pubM ‖ nM).
+//  3. Phone → Mac: `pairKey(phoneID, phoneName, pubP, nP)`. The Mac checks phoneID is the phone the user picked.
+//  4. Mac → phone: `pairReveal(pubM, nM)`. The phone checks it against the commitment.
+//  5. Both compute T = SHA-256 over length-prefixed ("screenshare pairing 5", exporter, macID, phoneID,
+//     commitment, pubM, nM, pubP, nP), and show SAS = first 8 bytes of SHA-256("screenshare sas 5|" ‖ T)
+//     mod 10^6 as 6 digits, on BOTH screens, with Match / Doesn't match.
+//     The commitment fixes the Mac's values before it sees the phone's, and the phone sends its
+//     values before it sees the Mac's, so a man in the middle can't steer either code: they agree
+//     by chance with probability 10^-6, once per session, with both users watching.
+//  6. When its user taps Match, each side sends `pairConfirm(tag)`, tag = HMAC-SHA256(K_c,
+//     "confirm|" ‖ role ‖ T) with role "mac"/"phone" and K_c = HKDF-SHA256(X25519 secret, salt: T,
+//     info: "screenshare confirm 5|" ‖ macID ‖ "|" ‖ phoneID). Doesn't match sends `pairReject`.
+//  7. A side is done only when its own user tapped Match AND the peer's tag checked out. Only then
+//     does it derive the long-term key = HKDF-SHA256(X25519 secret, salt: T,
+//     info: "screenshare pairing key 5|" ‖ macID ‖ "|" ‖ phoneID), 32 bytes, and store it in the Keychain.
+//  8. The Mac closes the pairing connection and reconnects with the long-term key (below). Nothing
+//     on a pairing connection is ever trusted: no input, no streams, no `hello`.
+// Any unexpected, repeated or bad message, a wrong commitment or tag, Doesn't match on either side,
+// or 60 s passing ends the session (one attempt per session; send `pairReject`, close). Both sides
+// count failed sessions: 3, then a lockout of 30 s, doubling up to 1 h. The phone runs one pairing
+// session at a time.
 //
 // Every later connect:
-//  1. The Mac connects with PSK (longTermKey, macID).
-//  2. Mac → phone: `auth(macID, macName, pairing: false, proof)` with the same proof, keyed by longTermKey.
-//  3. Phone → Mac: `hello`, then the session as before (layout, input, video ↔ streamStarted/Stopped).
+//  1. The Mac connects with PSK (longTermKey, macID). The key has full entropy, so TLS-PSK is fine here.
+//  2. Mac → phone: `auth(macID, macName, proof)`, proof = HMAC-SHA256(key: longTermKey,
+//     "screenshare auth 1|" ‖ exporter ‖ macID).
+//  3. Phone → Mac: `hello`, then the session (layout, input, video ↔ streamStarted/Stopped).
 //
-// Before `auth` checks out the phone ignores video and accepts nothing else; before the TLS handshake
-// and (on a pairing connection) `paired`, the Mac accepts nothing at all — no input is injected and no
-// window is streamed. Either side forgetting the other removes its key, so the next handshake fails.
+// Before `auth` checks out the phone ignores video and accepts nothing else (`ReceiverGate`); before
+// the TLS handshake with a long-term key the Mac accepts nothing at all (`SenderGate`): no input is
+// injected and no window is streamed. Either side forgetting the other removes its key, so the next
+// handshake fails.
 
 private enum PacketType: UInt8 {
     case control = 1

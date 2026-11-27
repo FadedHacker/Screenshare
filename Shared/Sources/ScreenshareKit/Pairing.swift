@@ -2,53 +2,40 @@
 import CryptoKit
 import Foundation
 
-// Pairing: the phone shows a 6-digit code, the user types it on the Mac, and both sides turn it
-// into the same TLS pre-shared key. The code itself never crosses the network. See Framing.swift
-// for the whole handshake.
+// Pairing by numeric comparison (like Bluetooth Secure Simple Pairing): an X25519 exchange with a
+// commit-reveal step, then the same 6-digit code on both screens for the user to compare. No secret
+// is typed, so there is nothing to brute-force. See Framing.swift for the whole handshake.
 
-/// The 6-digit code the phone shows while it's open to pairing.
+/// Formatting of the 6-digit comparison code (the "short authentication string").
 public enum PairingCode {
     public static let length = 6
-
-    public static func random<G: RandomNumberGenerator>(using rng: inout G) -> String {
-        let n = String(UInt32.random(in: 0..<1_000_000, using: &rng))
-        return String(repeating: "0", count: length - n.count) + n
-    }
-
-    /// The digits the user meant, or nil. Spaces and dashes are ignored ("123 456", "123-456").
-    public static func normalize(_ input: String) -> String? {
-        let kept = input.filter { !$0.isWhitespace && $0 != "-" }
-        guard kept.count == length, kept.allSatisfy({ ("0"..."9").contains($0) }) else { return nil }
-        return kept
-    }
 
     /// "123456" → "123 456", easier to read across a room.
     public static func display(_ code: String) -> String {
         guard code.count == length else { return code }
         return "\(code.prefix(3)) \(code.suffix(3))"
     }
+
+    /// "1 2 3 4 5 6", so VoiceOver reads the digits one by one.
+    public static func spoken(_ code: String) -> String {
+        code.map(String.init).joined(separator: " ")
+    }
 }
 
-/// Key derivation and proofs. Only standard constructions: HKDF-SHA256 and HMAC-SHA256 from CryptoKit,
-/// and the TLS exporter (RFC 5705) from the connection.
+/// Key derivation, commitments and proofs. Only standard constructions from CryptoKit (X25519,
+/// SHA-256, HKDF-SHA256, HMAC-SHA256) and the TLS exporter (RFC 5705) from the connection.
 public enum PairingCrypto {
-    public static let saltLength = 16
     public static let keyLength = 32
-    /// TLS PSK identity of the one-time pairing key. Paired Macs use their Mac ID instead.
+    public static let nonceLength = 32
+    /// TLS PSK identity of a pairing connection. Paired Macs use their Mac ID instead.
     public static let pairingIdentity = "pair"
-    /// Label for the TLS exporter whose value the auth proof covers, so a proof only works on its own connection.
+    /// The PSK of a pairing connection. It's public (everyone can compute it), so it authenticates
+    /// nothing: it only lets one TLS-PSK listener take pairing connections too. Pairing is
+    /// authenticated by the users comparing codes, and nothing on that connection is trusted after it.
+    public static let publicPairingKey = Data(SHA256.hash(data: Data("screenshare public pairing psk 5".utf8)))
+    /// Label for the TLS exporter value that proofs and the pairing transcript are bound to.
     public static let exporterLabel = "EXPORTER-screenshare-auth"
-    private static let pairingInfo = Data("screenshare pairing key 1|".utf8)
     private static let proofInfo = Data("screenshare auth 1|".utf8)
-
-    /// The one-time TLS PSK for a pairing: HKDF-SHA256(code, salt, info = label + phone ID).
-    /// The salt is random per code and the phone advertises it; the code only ever exists on the two screens.
-    public static func pairingKey(code: String, salt: Data, phoneID: String) -> Data {
-        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(code.utf8)),
-                                         salt: salt, info: pairingInfo + Data(phoneID.utf8),
-                                         outputByteCount: keyLength)
-        return key.withUnsafeBytes { Data($0) }
-    }
 
     public static func randomBytes<G: RandomNumberGenerator>(_ count: Int, using rng: inout G) -> Data {
         Data((0..<count).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
@@ -59,11 +46,14 @@ public enum PairingCrypto {
         return randomBytes(count, using: &rng)
     }
 
-    /// A long-term key for a newly paired Mac (256 random bits).
+    /// A random 256-bit key.
     public static func newKey() -> Data { randomBytes(keyLength) }
 
     /// A stable random ID for this device (not secret): 16 bytes as hex.
     public static func newID() -> String { Hex.encode(randomBytes(16)) }
+
+    /// True for a device ID as `newID` makes them.
+    public static func isValidID(_ id: String) -> Bool { Hex.decode(id)?.count == 16 }
 
     /// Proves the sender holds `key` on this exact connection (`exporter` is the connection's TLS exporter value).
     public static func proof(key: Data, exporter: Data, macID: String) -> Data {
@@ -73,6 +63,53 @@ public enum PairingCrypto {
     public static func verify(_ proof: Data, key: Data, exporter: Data, macID: String) -> Bool {
         HMAC<SHA256>.isValidAuthenticationCode(proof, authenticating: proofInfo + exporter + Data(macID.utf8),
                                                using: SymmetricKey(data: key))
+    }
+
+    // MARK: Pairing
+
+    /// What the Mac sends first: SHA-256 over its public key and nonce. Fixes both before the Mac
+    /// sees the phone's, so a man in the middle can't pick values that make the two codes equal.
+    public static func commitment(publicKey: Data, nonce: Data) -> Data {
+        Data(SHA256.hash(data: Data("screenshare commit 5|".utf8) + publicKey + nonce))
+    }
+
+    /// SHA-256 over everything both sides saw, each field length-prefixed.
+    public static func transcriptHash(channelBinding: Data, macID: String, phoneID: String, commitment: Data,
+                                      macKey: Data, macNonce: Data, phoneKey: Data, phoneNonce: Data) -> Data {
+        var h = SHA256()
+        for field in [Data("screenshare pairing 5".utf8), channelBinding, Data(macID.utf8), Data(phoneID.utf8),
+                      commitment, macKey, macNonce, phoneKey, phoneNonce] {
+            withUnsafeBytes(of: UInt32(field.count).bigEndian) { h.update(bufferPointer: $0) }
+            h.update(data: field)
+        }
+        return Data(h.finalize())
+    }
+
+    /// The 6-digit code both screens show, from the transcript hash.
+    public static func sas(transcript: Data) -> String {
+        let digest = SHA256.hash(data: Data("screenshare sas 5|".utf8) + transcript)
+        let n = digest.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) } % 1_000_000
+        let s = String(n)
+        return String(repeating: "0", count: PairingCode.length - s.count) + s
+    }
+
+    /// The long-term key, from the X25519 secret, bound to the transcript and both device IDs.
+    static func longTermKey(_ secret: SharedSecret, transcript: Data, macID: String, phoneID: String) -> Data {
+        derive(secret, transcript: transcript, label: "screenshare pairing key 5", macID: macID, phoneID: phoneID)
+    }
+
+    /// Tag a side sends when its user taps Match. It also proves that side has the same X25519 secret.
+    static func confirmTag(_ secret: SharedSecret, transcript: Data, macID: String, phoneID: String,
+                           role: PairingSession.Role) -> Data {
+        let key = derive(secret, transcript: transcript, label: "screenshare confirm 5", macID: macID, phoneID: phoneID)
+        return Data(HMAC<SHA256>.authenticationCode(for: Data("confirm|\(role.rawValue)|".utf8) + transcript,
+                                                    using: SymmetricKey(data: key)))
+    }
+
+    private static func derive(_ secret: SharedSecret, transcript: Data, label: String, macID: String, phoneID: String) -> Data {
+        let info = Data("\(label)|\(macID)|\(phoneID)".utf8)
+        return secret.hkdfDerivedSymmetricKey(using: SHA256.self, salt: transcript, sharedInfo: info,
+                                              outputByteCount: keyLength).withUnsafeBytes { Data($0) }
     }
 }
 
@@ -93,18 +130,250 @@ public enum Hex {
     }
 }
 
-/// Limits wrong pairing codes: a few tries per code, then a lockout that doubles each time
-/// (30 s, 1 min, 2 min, … up to an hour). Only a successful pairing resets it.
+// MARK: - The pairing state machine
+
+/// One pairing attempt between a Mac (the initiator) and a phone (the responder):
+///
+///     Mac → phone   pairStart(macID, macName, commitment = H(pubMac ‖ nonceMac))
+///     phone → Mac   pairKey(phoneID, phoneName, pubPhone, noncePhone)
+///     Mac → phone   pairReveal(pubMac, nonceMac)        the phone checks the commitment
+///     both          show SAS = 6 digits of H(transcript); the users compare
+///     each side     pairConfirm(tag) when its user taps Match, or pairReject
+///
+/// It's done only when this side's user tapped Match *and* the peer's tag checked out; only then
+/// is the long-term key derived. Any unexpected, repeated or bad message ends it for good (one
+/// attempt per session), and so does Doesn't match on either side.
+public struct PairingSession {
+    public enum Role: String, Sendable {
+        /// The Mac: commits first.
+        case mac
+        /// The phone.
+        case phone
+    }
+
+    public enum Failure: Error, Equatable, Sendable {
+        /// Out of order, repeated, malformed, or not a pairing message.
+        case unexpectedMessage
+        /// The phone isn't the one the Mac meant to pair with.
+        case wrongPeer
+        /// The Mac's reveal doesn't match its commitment.
+        case badCommitment
+        /// A public key that isn't usable.
+        case badKey
+        /// The peer's Match tag is wrong: its secret differs, so someone is in the middle.
+        case badConfirmation
+        /// This side's user tapped Doesn't match (or cancelled).
+        case rejectedHere
+        /// The other side said the codes don't match, or gave up.
+        case rejectedByPeer
+    }
+
+    public enum Phase: Equatable, Sendable {
+        /// Mac: sent `pairStart`, waiting for the phone's key.
+        case awaitingKey
+        /// Phone: waiting for `pairStart`.
+        case awaitingStart
+        /// Phone: sent its key, waiting for the reveal.
+        case awaitingReveal
+        /// Both screens show `sas`. `confirmedHere`: this side's user tapped Match.
+        case comparing(sas: String, confirmedHere: Bool)
+        /// Both users confirmed: store this.
+        case paired(PairedPeer)
+        case failed(Failure)
+    }
+
+    /// How long a pairing may take, including the users comparing codes.
+    public static let timeout: TimeInterval = 60
+
+    public let role: Role
+    public private(set) var phase: Phase
+    /// The other device's name, once it's known.
+    public private(set) var peerName: String?
+
+    private let privateKey: Curve25519.KeyAgreement.PrivateKey
+    private let nonce: Data
+    private let localName: String
+    private let channelBinding: Data
+    private var macID: String?
+    private var phoneID: String?
+    private var commitment: Data?
+    private var secret: SharedSecret?
+    private var transcript: Data?
+    private var peerConfirmed = false
+
+    /// The Mac's side. `phoneID` is the phone the user picked (from its advert); `channelBinding`
+    /// is the pairing connection's TLS exporter value.
+    public init(macID: String, macName: String, phoneID: String, channelBinding: Data,
+                privateKey: Curve25519.KeyAgreement.PrivateKey = .init(), nonce: Data = PairingCrypto.randomBytes(PairingCrypto.nonceLength)) {
+        role = .mac
+        phase = .awaitingKey
+        self.macID = macID
+        self.phoneID = phoneID
+        localName = macName
+        self.channelBinding = channelBinding
+        self.privateKey = privateKey
+        self.nonce = nonce
+        commitment = PairingCrypto.commitment(publicKey: privateKey.publicKey.rawRepresentation, nonce: nonce)
+    }
+
+    /// The phone's side.
+    public init(phoneID: String, phoneName: String, channelBinding: Data,
+                privateKey: Curve25519.KeyAgreement.PrivateKey = .init(), nonce: Data = PairingCrypto.randomBytes(PairingCrypto.nonceLength)) {
+        role = .phone
+        phase = .awaitingStart
+        self.phoneID = phoneID
+        localName = phoneName
+        self.channelBinding = channelBinding
+        self.privateKey = privateKey
+        self.nonce = nonce
+    }
+
+    /// The Mac's first message.
+    public var startMessage: ControlMessage? {
+        guard role == .mac, phase == .awaitingKey, let macID, let commitment else { return nil }
+        return .pairStart(PairStart(macID: macID, macName: localName, commitment: commitment))
+    }
+
+    public var sas: String? {
+        if case .comparing(let sas, _) = phase { return sas }
+        return nil
+    }
+
+    public var isFinished: Bool {
+        switch phase {
+        case .paired, .failed: return true
+        default: return false
+        }
+    }
+
+    public var failure: Failure? {
+        if case .failed(let f) = phase { return f }
+        return nil
+    }
+
+    /// Handles a message from the peer and returns what to send back. On a failure that's a
+    /// `pairReject`, after which the connection should be closed.
+    public mutating func receive(_ message: ControlMessage) -> [ControlMessage] {
+        guard !isFinished else { return [] }
+        if case .pairReject = message {
+            phase = .failed(.rejectedByPeer)
+            return []
+        }
+        switch (role, phase, message) {
+        case (.phone, .awaitingStart, .pairStart(let start)):
+            guard PairingCrypto.isValidID(start.macID), start.commitment.count == 32,
+                  let name = DeviceNaming.clean(start.macName) else { return fail(.unexpectedMessage) }
+            macID = start.macID
+            peerName = name
+            commitment = start.commitment
+            phase = .awaitingReveal
+            return [.pairKey(PairKey(phoneID: phoneID ?? "", phoneName: localName,
+                                     publicKey: privateKey.publicKey.rawRepresentation, nonce: nonce))]
+
+        case (.mac, .awaitingKey, .pairKey(let key)):
+            guard key.phoneID == phoneID else { return fail(.wrongPeer) }
+            guard let name = DeviceNaming.clean(key.phoneName), key.nonce.count == PairingCrypto.nonceLength
+            else { return fail(.unexpectedMessage) }
+            peerName = name
+            guard agree(peerKey: key.publicKey, peerNonce: key.nonce) else { return fail(.badKey) }
+            return [.pairReveal(publicKey: privateKey.publicKey.rawRepresentation, nonce: nonce)]
+
+        case (.phone, .awaitingReveal, .pairReveal(let publicKey, let macNonce)):
+            guard let commitment, macNonce.count == PairingCrypto.nonceLength,
+                  PairingCrypto.commitment(publicKey: publicKey, nonce: macNonce) == commitment
+            else { return fail(.badCommitment) }
+            guard agree(peerKey: publicKey, peerNonce: macNonce) else { return fail(.badKey) }
+            return []
+
+        case (_, .comparing(_, let confirmedHere), .pairConfirm(let tag)):
+            guard !peerConfirmed else { return fail(.unexpectedMessage) }
+            guard let expected = self.tag(for: role == .mac ? .phone : .mac), Self.constantTimeEqual(tag, expected)
+            else { return fail(.badConfirmation) }
+            peerConfirmed = true
+            if confirmedHere { finish() }
+            return []
+
+        default:
+            return fail(.unexpectedMessage)
+        }
+    }
+
+    /// This side's user tapped Match. Returns the tag to send.
+    public mutating func confirm() -> [ControlMessage] {
+        guard case .comparing(let sas, false) = phase, let tag = tag(for: role) else { return [] }
+        phase = .comparing(sas: sas, confirmedHere: true)
+        if peerConfirmed { finish() }
+        return [.pairConfirm(tag: tag)]
+    }
+
+    /// This side's user tapped Doesn't match, or cancelled.
+    public mutating func reject() -> [ControlMessage] {
+        guard !isFinished else { return [] }
+        phase = .failed(.rejectedHere)
+        return [.pairReject]
+    }
+
+    /// The connection closed or the time ran out before pairing finished.
+    public mutating func abandon() {
+        if !isFinished { phase = .failed(.rejectedByPeer) }
+    }
+
+    // MARK: -
+
+    private mutating func fail(_ failure: Failure) -> [ControlMessage] {
+        phase = .failed(failure)
+        return [.pairReject]
+    }
+
+    /// X25519 with the peer's key, then the transcript and SAS.
+    private mutating func agree(peerKey: Data, peerNonce: Data) -> Bool {
+        let ownKey = privateKey.publicKey.rawRepresentation
+        guard peerKey != ownKey, let macID, let phoneID, let commitment,
+              let peer = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerKey),
+              let secret = try? privateKey.sharedSecretFromKeyAgreement(with: peer),
+              secret.withUnsafeBytes({ $0.contains { $0 != 0 } }) else { return false }
+        let mac = role == .mac ? (ownKey, nonce) : (peerKey, peerNonce)
+        let phone = role == .mac ? (peerKey, peerNonce) : (ownKey, nonce)
+        let transcript = PairingCrypto.transcriptHash(channelBinding: channelBinding, macID: macID, phoneID: phoneID,
+                                                      commitment: commitment, macKey: mac.0, macNonce: mac.1,
+                                                      phoneKey: phone.0, phoneNonce: phone.1)
+        self.secret = secret
+        self.transcript = transcript
+        phase = .comparing(sas: PairingCrypto.sas(transcript: transcript), confirmedHere: false)
+        return true
+    }
+
+    private func tag(for role: Role) -> Data? {
+        guard let secret, let transcript, let macID, let phoneID else { return nil }
+        return PairingCrypto.confirmTag(secret, transcript: transcript, macID: macID, phoneID: phoneID, role: role)
+    }
+
+    private mutating func finish() {
+        guard let secret, let transcript, let macID, let phoneID, let peerName else { return }
+        let key = PairingCrypto.longTermKey(secret, transcript: transcript, macID: macID, phoneID: phoneID)
+        phase = .paired(PairedPeer(id: role == .mac ? phoneID : macID, name: peerName, key: key))
+    }
+
+    private static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        return zip(a, b).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+}
+
+// MARK: - Rate limits
+
+/// Limits failed pairings: a few tries, then a lockout that doubles each time (30 s, 1 min,
+/// 2 min, … up to an hour). Only a successful pairing resets it.
 public struct PairingRateLimiter: Equatable, Sendable {
-    public let attemptsPerCode: Int
+    public let attempts: Int
     public let initialLockout: TimeInterval
     public let maximumLockout: TimeInterval
     public private(set) var failures = 0
     public private(set) var lockouts = 0
     public private(set) var lockedUntil: Date?
 
-    public init(attemptsPerCode: Int = 3, initialLockout: TimeInterval = 30, maximumLockout: TimeInterval = 3600) {
-        self.attemptsPerCode = attemptsPerCode
+    public init(attempts: Int = 3, initialLockout: TimeInterval = 30, maximumLockout: TimeInterval = 3600) {
+        self.attempts = attempts
         self.initialLockout = initialLockout
         self.maximumLockout = maximumLockout
     }
@@ -116,13 +385,13 @@ public struct PairingRateLimiter: Equatable, Sendable {
         max(0, lockedUntil.map { $0.timeIntervalSince(now) } ?? 0)
     }
 
-    /// Records a wrong code. Returns true when the code's tries are used up: a lockout starts and
-    /// the code must be thrown away. Attempts during a lockout only extend nothing and return true.
+    /// Records a failed pairing. Returns true when the tries are used up and a lockout starts.
+    /// Failures during a lockout extend nothing and return true.
     @discardableResult
     public mutating func recordFailure(now: Date = Date()) -> Bool {
         if isLockedOut(now: now) { return true }
         failures += 1
-        guard failures >= attemptsPerCode else { return false }
+        guard failures >= attempts else { return false }
         failures = 0
         lockedUntil = now.addingTimeInterval(min(maximumLockout, initialLockout * pow(2, Double(min(lockouts, 30)))))
         lockouts += 1
@@ -136,18 +405,12 @@ public struct PairingRateLimiter: Equatable, Sendable {
     }
 }
 
-/// The phone's side of pairing: whether it's open to a new Mac, with which code, and the lockout
-/// after wrong codes. A code lasts `lifetime`, or until it's used or guessed wrong too often.
+/// The phone's side of pairing: whether it's open to a new Mac, and the lockout after failed
+/// pairings. It stays open for `lifetime`, until a Mac pairs, or until too many pairings fail.
 public struct PairingWindow: Equatable, Sendable {
-    public struct Offer: Equatable, Sendable {
-        public let code: String
-        public let salt: Data
-        public let expires: Date
-    }
-
     public enum State: Equatable, Sendable {
         case closed
-        case open(Offer)
+        case open(until: Date)
         case lockedOut(until: Date)
     }
 
@@ -160,32 +423,23 @@ public struct PairingWindow: Equatable, Sendable {
         self.limiter = limiter
     }
 
-    public var offer: Offer? {
-        if case .open(let offer) = state { return offer }
-        return nil
+    public var isOpen: Bool {
+        if case .open = state { return true }
+        return false
     }
 
-    /// Opens to pairing with a fresh code, or keeps the current one. During a lockout it stays
-    /// locked. Returns true if the state changed.
+    /// Opens to pairing, or keeps it open. During a lockout it stays locked. Returns true if the state changed.
     @discardableResult
-    public mutating func open<G: RandomNumberGenerator>(now: Date = Date(), using rng: inout G) -> Bool {
+    public mutating func open(now: Date = Date()) -> Bool {
         let old = state
         if let until = limiter.lockedUntil, limiter.isLockedOut(now: now) {
             state = .lockedOut(until: until)
-        } else if let offer, offer.expires > now {
+        } else if case .open(let until) = state, until > now {
             return false
         } else {
-            state = .open(Offer(code: PairingCode.random(using: &rng),
-                                salt: PairingCrypto.randomBytes(PairingCrypto.saltLength, using: &rng),
-                                expires: now.addingTimeInterval(Self.lifetime)))
+            state = .open(until: now.addingTimeInterval(Self.lifetime))
         }
         return state != old
-    }
-
-    @discardableResult
-    public mutating func open(now: Date = Date()) -> Bool {
-        var rng = SystemRandomNumberGenerator()
-        return open(now: now, using: &rng)
     }
 
     @discardableResult
@@ -196,71 +450,62 @@ public struct PairingWindow: Equatable, Sendable {
         return true
     }
 
-    /// A Mac failed the TLS handshake with the pairing key: a wrong code. Returns true if the state
-    /// changed (the code was thrown away and a lockout started).
+    /// A pairing session ended without pairing (codes didn't match, a check failed, it was
+    /// abandoned). Returns true if the state changed (a lockout started).
     @discardableResult
-    public mutating func wrongCode(now: Date = Date()) -> Bool {
-        guard case .open = state else { return false }
-        guard limiter.recordFailure(now: now), let until = limiter.lockedUntil else { return false }
+    public mutating func sessionFailed(now: Date = Date()) -> Bool {
+        guard limiter.recordFailure(now: now), let until = limiter.lockedUntil,
+              state != .lockedOut(until: until) else { return false }
         state = .lockedOut(until: until)
         return true
     }
 
-    /// A Mac paired: the code is used up, and the wrong-code count starts over.
+    /// A Mac paired: pairing closes, and the failure count starts over.
     public mutating func paired() {
         state = .closed
         limiter.reset()
     }
 
-    /// Expires an old code and ends a finished lockout; if `wanted`, opens with a fresh code.
+    /// Closes an expired window and ends a finished lockout; if `wanted`, opens again.
     /// Returns true if the state changed.
     @discardableResult
-    public mutating func tick<G: RandomNumberGenerator>(now: Date = Date(), wanted: Bool, using rng: inout G) -> Bool {
+    public mutating func tick(now: Date = Date(), wanted: Bool) -> Bool {
         let old = state
         switch state {
         case .closed:
             break
-        case .open(let offer):
-            if offer.expires <= now { state = .closed }
-        case .lockedOut(let until):
+        case .open(let until), .lockedOut(let until):
             if now >= until { state = .closed }
         }
-        if wanted, state == .closed { open(now: now, using: &rng) }
+        if wanted, state == .closed { open(now: now) }
         return state != old
-    }
-
-    @discardableResult
-    public mutating func tick(now: Date = Date(), wanted: Bool) -> Bool {
-        var rng = SystemRandomNumberGenerator()
-        return tick(now: now, wanted: wanted, using: &rng)
     }
 
     /// When `tick` next has something to do.
     public var nextDeadline: Date? {
         switch state {
         case .closed: return nil
-        case .open(let offer): return offer.expires
-        case .lockedOut(let until): return until
+        case .open(let until), .lockedOut(let until): return until
         }
     }
 }
 
-/// What the phone puts in its Bonjour TXT record: its ID, the wire version, and the salt of the
-/// current pairing code while it's open to pairing (never the code).
+/// What the phone puts in its Bonjour TXT record: its ID, the wire version, and whether it's
+/// open to pairing.
 public struct PhoneAdvert: Hashable, Sendable {
     public var phoneID: String
     public var protocolVersion: Int
-    public var pairingSalt: Data?
+    public var pairable: Bool
 
-    public init(phoneID: String, protocolVersion: Int = ScreenshareKit.protocolVersion, pairingSalt: Data? = nil) {
+    public init(phoneID: String, protocolVersion: Int = ScreenshareKit.protocolVersion, pairable: Bool = false) {
         self.phoneID = phoneID
         self.protocolVersion = protocolVersion
-        self.pairingSalt = pairingSalt
+        self.pairable = pairable
     }
 
     public var txt: [String: String] {
         var txt = ["id": phoneID, "v": String(protocolVersion)]
-        if let pairingSalt { txt["ps"] = Hex.encode(pairingSalt) }
+        if pairable { txt["pp"] = "1" }
         return txt
     }
 
@@ -269,12 +514,7 @@ public struct PhoneAdvert: Hashable, Sendable {
         guard let id = txt["id"], !id.isEmpty, id.count <= 64 else { return nil }
         phoneID = id
         protocolVersion = txt["v"].flatMap { Int($0) } ?? 0
-        if let salt = txt["ps"] {
-            guard let data = Hex.decode(salt), data.count == PairingCrypto.saltLength else { return nil }
-            pairingSalt = data
-        } else {
-            pairingSalt = nil
-        }
+        pairable = txt["pp"] == "1"
     }
 }
 
@@ -324,62 +564,51 @@ public final class MemoryPairingStore: PairingStore {
 
 // MARK: - Connection gates
 
-/// The Mac's view of one connection. TLS-PSK already proved the phone holds the key; on a pairing
-/// connection the Mac still needs the long-term key before anything else is allowed.
+/// The Mac's view of a connection to a paired phone. TLS-PSK with the long-term key proves the
+/// phone holds it, so nothing is accepted before the handshake, and only the session after it.
+/// (Pairing connections don't use this: everything on them goes to `PairingSession`.)
 public struct SenderGate: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
-        case handshaking, awaitingKey, authenticated
+        case handshaking, authenticated
     }
 
     public enum Verdict: Equatable, Sendable {
         /// Handle the message.
         case accept
-        /// Pairing finished: save this phone, then carry on.
-        case store(PairedPeer)
         /// Not allowed: close the connection.
         case close
     }
 
     public let phoneID: String
-    public let isPairing: Bool
     public private(set) var phase: Phase = .handshaking
 
-    public init(phoneID: String, isPairing: Bool) {
+    public init(phoneID: String) {
         self.phoneID = phoneID
-        self.isPairing = isPairing
     }
 
     public var isAuthenticated: Bool { phase == .authenticated }
 
     /// The TLS handshake finished.
     public mutating func tlsReady() {
-        guard phase == .handshaking else { return }
-        phase = isPairing ? .awaitingKey : .authenticated
+        phase = .authenticated
     }
 
-    public mutating func receive(_ message: ControlMessage) -> Verdict {
-        switch phase {
-        case .handshaking:
-            return .close
-        case .awaitingKey:
-            guard case .paired(let id, let name, let key) = message, id == phoneID,
-                  key.count == PairingCrypto.keyLength, let name = DeviceNaming.clean(name) else { return .close }
-            phase = .authenticated
-            return .store(PairedPeer(id: id, name: name, key: key))
-        case .authenticated:
-            switch message {
-            case .hello, .layout, .input, .requestKeyframe: return .accept
-            case .paired, .auth, .streamStarted, .streamStopped: return .close
-            }
+    public func receive(_ message: ControlMessage) -> Verdict {
+        guard phase == .authenticated else { return .close }
+        switch message {
+        case .hello, .layout, .input, .requestKeyframe: return .accept
+        case .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject, .streamStarted, .streamStopped: return .close
         }
     }
 }
 
-/// The phone's view of one connection. Nothing but `auth` is allowed until the Mac proves which
-/// key it holds; video is shown only once it has.
+/// The phone's view of one connection. Nothing but `auth` (a paired Mac) or, while the phone is
+/// open to pairing, `pairStart` is allowed first; video is shown only once a paired Mac has proved its key.
 public struct ReceiverGate: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         case handshaking, awaitingAuth
+        /// Handed to a `PairingSession`. This connection never becomes a session.
+        case pairing
         case authenticated(macID: String)
     }
 
@@ -387,8 +616,8 @@ public struct ReceiverGate: Equatable, Sendable {
         case accept
         /// A known Mac proved its key.
         case known(PairedPeer)
-        /// A new Mac proved it has the pairing code: give it a long-term key.
-        case newPairing(macID: String, macName: String)
+        /// A Mac wants to pair: start a `PairingSession` with this message.
+        case startPairing
         case close
     }
 
@@ -405,31 +634,33 @@ public struct ReceiverGate: Equatable, Sendable {
         if phase == .handshaking { phase = .awaitingAuth }
     }
 
-    /// `exporter` is this connection's TLS exporter value; `pairingKey` is set while the phone is open to pairing.
-    public mutating func receive(_ message: ControlMessage, exporter: Data?, pairingKey: Data?,
+    /// `exporter` is this connection's TLS exporter value; `pairingOpen` says the phone is open to pairing.
+    public mutating func receive(_ message: ControlMessage, exporter: Data?, pairingOpen: Bool,
                                  known: [PairedPeer]) -> Verdict {
         switch phase {
-        case .handshaking:
+        case .handshaking, .pairing:
             return .close
         case .awaitingAuth:
-            guard case .auth(let auth) = message, let exporter, Hex.decode(auth.macID)?.count == 16 else { return .close }
-            if auth.pairing {
-                guard let pairingKey, let name = DeviceNaming.clean(auth.macName),
-                      PairingCrypto.verify(auth.proof, key: pairingKey, exporter: exporter, macID: auth.macID)
+            guard let exporter else { return .close }
+            switch message {
+            case .pairStart:
+                guard pairingOpen else { return .close }
+                phase = .pairing
+                return .startPairing
+            case .auth(let auth):
+                guard PairingCrypto.isValidID(auth.macID), var peer = known.first(where: { $0.id == auth.macID }),
+                      PairingCrypto.verify(auth.proof, key: peer.key, exporter: exporter, macID: auth.macID)
                 else { return .close }
                 phase = .authenticated(macID: auth.macID)
-                return .newPairing(macID: auth.macID, macName: name)
+                if let name = DeviceNaming.clean(auth.macName) { peer.name = name }
+                return .known(peer)
+            default:
+                return .close
             }
-            guard var peer = known.first(where: { $0.id == auth.macID }),
-                  PairingCrypto.verify(auth.proof, key: peer.key, exporter: exporter, macID: auth.macID)
-            else { return .close }
-            phase = .authenticated(macID: auth.macID)
-            if let name = DeviceNaming.clean(auth.macName) { peer.name = name }
-            return .known(peer)
         case .authenticated:
             switch message {
             case .streamStarted, .streamStopped: return .accept
-            case .hello, .layout, .input, .requestKeyframe, .auth, .paired: return .close
+            default: return .close
             }
         }
     }

@@ -35,7 +35,7 @@ public final class PeerConnection: @unchecked Sendable {
     /// Why the link failed or is stuck, if the system said; read on `queue` (e.g. in `onState`).
     public private(set) var failure: String?
     /// The TLS error, if the handshake (or a record) failed. With a pre-shared key this usually
-    /// means the two sides had different keys: a wrong pairing code, or a forgotten pairing.
+    /// means the two sides had different keys (a forgotten pairing), or the phone closed pairing.
     public private(set) var tlsFailure: OSStatus?
     /// True once the TLS handshake finished. Read on `queue`.
     public private(set) var wasReady = false
@@ -52,14 +52,33 @@ public final class PeerConnection: @unchecked Sendable {
     /// errSSLUnknownPSKIdentity: the client offered a key the server doesn't have (e.g. the phone forgot this Mac).
     public static let unknownIdentityStatus: OSStatus = -9864
 
+    /// The only cipher suites a connection may use: ECDHE-PSK, so every connection has an ephemeral
+    /// key exchange and a recorded handshake can't be attacked offline. (Plain `PSK_*` suites are never allowed.)
+    public static let allowedCipherSuites: [UInt16] = [UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256)]
+
+    public enum SetupError: Error, Equatable {
+        /// The cipher-suite pin couldn't be set, so no connection is made.
+        case cipherSuiteUnavailable(UInt16)
+    }
+
+    public static func isAllowedCipherSuite(_ suite: UInt16) -> Bool { allowedCipherSuites.contains(suite) }
+
     /// TLS with pre-shared keys, for the phone's listener (all keys it accepts) and the Mac's
     /// connection (the one key it's using).
     ///
     /// Network.framework only negotiates an external PSK over TLS 1.2 PSK cipher suites (a TLS 1.3
     /// PSK-only handshake fails), so this pins TLS 1.2 and `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`
-    /// (RFC 5489 / RFC 7905). The ephemeral ECDH gives forward secrecy, and means someone who only
-    /// listens can't test pairing-code guesses against the recorded handshake.
-    public static func parameters(keys: [PreSharedKey]) -> NWParameters {
+    /// (RFC 5489 / RFC 7905). The pin fails closed: if a suite can't be set this throws, and a
+    /// handshake that still lands on any other suite is closed before it's reported ready.
+    public static func parameters(keys: [PreSharedKey], suites: [UInt16] = allowedCipherSuites) throws -> NWParameters {
+        guard !suites.isEmpty else { throw SetupError.cipherSuiteUnavailable(0) }
+        var pinned: [tls_ciphersuite_t] = []
+        for raw in suites {
+            guard isAllowedCipherSuite(raw), let suite = tls_ciphersuite_t(rawValue: raw) else {
+                throw SetupError.cipherSuiteUnavailable(raw)
+            }
+            pinned.append(suite)
+        }
         let tls = NWProtocolTLS.Options()
         let sec = tls.securityProtocolOptions
         for psk in keys {
@@ -67,9 +86,7 @@ public final class PeerConnection: @unchecked Sendable {
         }
         sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
         sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv12)
-        if let suite = tls_ciphersuite_t(rawValue: UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256)) {
-            sec_protocol_options_append_tls_ciphersuite(sec, suite)
-        }
+        for suite in pinned { sec_protocol_options_append_tls_ciphersuite(sec, suite) }
         sec_protocol_options_set_tls_tickets_enabled(sec, false)
         return parameters(tls: tls)
     }
@@ -100,8 +117,8 @@ public final class PeerConnection: @unchecked Sendable {
         return params
     }
 
-    public convenience init(endpoint: NWEndpoint, key: PreSharedKey, queue: DispatchQueue) {
-        self.init(connection: NWConnection(to: endpoint, using: Self.parameters(keys: [key])), queue: queue)
+    public convenience init(endpoint: NWEndpoint, key: PreSharedKey, queue: DispatchQueue) throws {
+        self.init(connection: NWConnection(to: endpoint, using: try Self.parameters(keys: [key])), queue: queue)
     }
 
     public init(connection: NWConnection, queue: DispatchQueue) {
@@ -114,6 +131,13 @@ public final class PeerConnection: @unchecked Sendable {
             guard let self else { return }
             switch state {
             case .ready:
+                // Fail closed: refuse a handshake that didn't land on a pinned ECDHE-PSK suite.
+                guard let suite = self.negotiatedCipherSuite(), Self.isAllowedCipherSuite(suite) else {
+                    self.failure = "The connection wasn't secure enough, so it was closed."
+                    self.connection.cancel()
+                    self.finish()
+                    return
+                }
                 self.wasReady = true
                 self.onState?(.ready)
                 self.receive()
@@ -170,8 +194,20 @@ public final class PeerConnection: @unchecked Sendable {
         return secret.map { Data($0 as DispatchData) }
     }
 
+    /// The TLS cipher suite the handshake picked. Call on `queue` once ready.
+    public func negotiatedCipherSuite() -> UInt16? {
+        guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else { return nil }
+        return sec_protocol_metadata_get_negotiated_tls_ciphersuite(metadata.securityProtocolMetadata).rawValue
+    }
+
     public func close() {
         connection.cancel()
+    }
+
+    /// Sends `packet`, then closes once it's handed to the network (so a last message isn't lost).
+    public func sendAndClose(_ packet: Packet) {
+        guard !closed, let data = try? PacketCoder.encode(packet) else { close(); return }
+        connection.send(content: data, completion: .contentProcessed { [weak self] _ in self?.close() })
     }
 
     /// Call on `queue`.

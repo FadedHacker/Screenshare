@@ -218,7 +218,7 @@ final class PeerConnectionTests: XCTestCase {
 
     func testLoopbackHelloThenClose() throws {
         let queue = DispatchQueue(label: "test.net")
-        let listener = try NWListener(using: PeerConnection.parameters(keys: [Self.key]), on: .any)
+        let listener = try NWListener(using: try PeerConnection.parameters(keys: [Self.key]), on: .any)
         let ready = expectation(description: "listener ready")
         let gotHello = expectation(description: "server got hello")
         let serverClosed = expectation(description: "server saw close")
@@ -237,7 +237,7 @@ final class PeerConnectionTests: XCTestCase {
         wait(for: [ready], timeout: 5)
         let port = try XCTUnwrap(listener.port)
 
-        let client = PeerConnection(endpoint: .hostPort(host: "127.0.0.1", port: port), key: Self.key, queue: queue)
+        let client = try PeerConnection(endpoint: .hostPort(host: "127.0.0.1", port: port), key: Self.key, queue: queue)
         client.onState = { state in
             if state == .ready {
                 client.send(.control(.hello(Hello(deviceName: "Test", posture: .single, panes: []))))
@@ -264,7 +264,7 @@ final class PeerConnectionTests: XCTestCase {
         listener.cancel()
 
         let closed = expectation(description: "closed")
-        let client = PeerConnection(endpoint: .hostPort(host: "127.0.0.1", port: port), key: Self.key, queue: queue)
+        let client = try PeerConnection(endpoint: .hostPort(host: "127.0.0.1", port: port), key: Self.key, queue: queue)
         client.onState = { if $0 == .closed { closed.fulfill() } }
         client.start()
         wait(for: [closed], timeout: 8)
