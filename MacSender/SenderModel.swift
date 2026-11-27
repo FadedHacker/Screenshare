@@ -9,6 +9,9 @@ struct Phone: Identifiable, Hashable {
     /// What the phone advertises (its ID, version, and whether it's open to pairing).
     /// Nil for a phone on protocol 3 or older.
     let advert: PhoneAdvert?
+    /// The `id` in its TXT record exactly as advertised (nil if there's none), so rows with a
+    /// malformed one can be dropped rather than shown as an old-version phone.
+    let advertisedID: String?
     var id: String { name }
     var phoneID: String? { advert?.phoneID }
 }
@@ -16,7 +19,11 @@ struct Phone: Identifiable, Hashable {
 
 @MainActor
 final class SenderModel: ObservableObject {
+    /// Every phone in the browse results with a valid (or no) advertised ID, by name. The menu
+    /// shows `phoneListing`, not this.
     @Published private(set) var phones: [Phone] = []
+    /// When each name in `phones` first showed up (newest unpaired phones are listed first).
+    private var phoneFirstSeen: [String: Date] = [:]
     /// Which connection is current and how far it got (see `LinkState`).
     @Published private(set) var link = LinkState()
     @Published private(set) var posture: Posture = .single
@@ -121,9 +128,14 @@ final class SenderModel: ObservableObject {
             let found = results.compactMap { result -> Phone? in
                 guard case .service(let name, _, _, _) = result.endpoint else { return nil }
                 var advert: PhoneAdvert?
-                if case .bonjour(let txt) = result.metadata { advert = PhoneAdvert(txt: txt.dictionary) }
-                return Phone(name: name, endpoint: result.endpoint, advert: advert)
-            }.sorted { $0.name < $1.name }
+                var advertisedID: String?
+                if case .bonjour(let txt) = result.metadata {
+                    let dictionary = txt.dictionary
+                    advert = PhoneAdvert(txt: dictionary)
+                    advertisedID = dictionary["id"]
+                }
+                return Phone(name: name, endpoint: result.endpoint, advert: advert, advertisedID: advertisedID)
+            }
             Task { @MainActor in self?.phonesChanged(found) }
         }
         browser.start(queue: netQueue)
@@ -486,8 +498,30 @@ final class SenderModel: ObservableObject {
         scheduleReconnect()
     }
 
-    private func phonesChanged(_ found: [Phone]) {
+    /// What the menu shows: paired phones first, then a few others (see `NearbyList`), so fake
+    /// adverts can't push the real phone or the rest of the menu off-screen.
+    var phoneListing: (phones: [Phone], hidden: Int) {
+        let candidates = phones.map {
+            NearbyList.Candidate(name: $0.name, advertisedID: $0.advertisedID,
+                                 firstSeen: phoneFirstSeen[$0.name] ?? .distantPast)
+        }
+        let paired = Dictionary(pairedPhones.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let pinned = Set([pairingState?.phone, connectingName, reconnect?.phone].compactMap { $0 })
+        let listing = NearbyList.build(candidates, paired: paired, pinned: pinned)
+        return (listing.visible.map { phones[$0] }, listing.hiddenCount)
+    }
+
+    private func phonesChanged(_ results: [Phone]) {
+        // Malformed IDs are fakes: drop them. One entry per name.
+        var seen = Set<String>()
+        let found = results.filter { phone in
+            guard phone.advertisedID.map(PairingCrypto.isValidID) ?? true else { return false }
+            return seen.insert(phone.name).inserted
+        }.sorted { $0.name < $1.name }
         let appeared = Set(found.map(\.name)).subtracting(phones.map(\.name))
+        let now = Date()
+        phoneFirstSeen = phoneFirstSeen.filter { seen.contains($0.key) }
+        for name in appeared where phoneFirstSeen[name] == nil { phoneFirstSeen[name] = now }
         phones = found
         // The phone that dropped off is back (unlocked, back on Wi-Fi): reconnect right away.
         if var r = reconnect, appeared.contains(r.phone), link.phase == .idle,

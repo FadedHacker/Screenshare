@@ -82,12 +82,19 @@ struct SenderMenu: View {
             if let name = model.reconnect?.phone, model.connectingName == nil {
                 HStack {
                     Text("Reconnects to \(name) when it's back.").font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2)
                     Spacer()
                     Button("Forget") { model.disconnect() }.font(.caption)
                 }
             }
-            ForEach(model.phones) { phone in
+            let listing = model.phoneListing
+            ForEach(listing.phones) { phone in
                 phoneRow(phone)
+            }
+            if listing.hidden > 0 {
+                // Just a count: nothing to click, so a flood of fakes can't be acted on from here.
+                Text("+\(listing.hidden) more nearby").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("\(listing.hidden) more phones nearby, not shown")
             }
             // A phone that vanished from the list while connecting can still be cancelled.
             if let name = model.connectingName, !model.phones.contains(where: { $0.name == name }) {
@@ -105,7 +112,7 @@ struct SenderMenu: View {
         let paired = model.pairedPhone(phone)
         HStack {
             Image(systemName: paired != nil ? "iphone" : "iphone.slash")
-            Text(phone.name)
+            Text(phone.name).lineLimit(1).truncationMode(.middle)
             Spacer()
             if model.pairingState?.phone == phone.name {
                 Text("Pairing…").foregroundStyle(.secondary)

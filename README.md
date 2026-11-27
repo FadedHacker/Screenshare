@@ -112,8 +112,9 @@ Known gaps and next steps:
   refused (that's how a pairing the phone never saved gets cleaned up). A device pretending to be
   the phone during that first connect could make the Mac delete it, so you'd pair again. It can't
   get in, though.
-- **Someone on your network can be a nuisance.** A fake phone can fill the Mac's phone list with
-  look-alike names or use up the Mac's pairing tries, and a fake Mac can use up the phone's (both
+- **Someone on your network can be a nuisance.** A fake phone can add look-alike names to the Mac's
+  phone list (paired phones are always listed first, then the 5 newest others and a "+N more"
+  count, and adverts with a malformed ID are dropped), or use up the Mac's pairing tries, and a fake Mac can use up the phone's (both
   then pause pairing for a while). Neither gets in. Packets before login are capped at 64 KB, and
   the phone drops connections that don't log in within 10 s.
 - **One Mac at a time.** While one paired Mac is connected, another paired Mac can't take over the
