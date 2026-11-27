@@ -12,6 +12,8 @@ final class FramingTests: XCTestCase {
         .control(.input(InputEvent(paneID: 0, kind: .keyPress(key: "c", modifiers: [.command, .shift])))),
         .control(.input(InputEvent(paneID: 0, kind: .pointerDelta(dx: -3.5, dy: 2)))),
         .control(.input(InputEvent(paneID: 0, kind: .button(.left, down: true)))),
+        .control(.input(InputEvent(paneID: 1, kind: .scroll(dx: 1.5, dy: -4, x: 0.25, y: 0.5)))),
+        .control(.input(InputEvent(paneID: 0, kind: .scroll(dx: 0, dy: 3)))),
         .control(.layout(posture: .laptop, panes: [
             PaneInfo(id: 0, pixelWidth: 2000, pixelHeight: 1000, pointWidth: 800, pointHeight: 400, maxFPS: 60, fill: true),
         ])),

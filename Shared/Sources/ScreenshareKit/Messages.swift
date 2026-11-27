@@ -1,6 +1,7 @@
 import Foundation
 
-public let protocolVersion = 2
+/// Bump when the wire format changes. 3: `scroll` can carry the finger position.
+public let protocolVersion = 3
 public let bonjourServiceType = "_screenshare._tcp"
 
 /// How the phone's screen is divided. `split` shows two windows, one per half of an unfolded
@@ -48,7 +49,7 @@ public struct Hello: Codable, Equatable, Sendable {
     }
 }
 
-public enum MouseButton: String, Codable, Sendable {
+public enum MouseButton: String, Codable, Hashable, CaseIterable, Sendable {
     case left, right
 }
 
@@ -69,11 +70,13 @@ public enum KeyNames {
 
 /// Pointer positions are normalized to 0...1 across the pane's video, top-left origin.
 /// Scroll deltas are finger travel in phone points, top-left origin (positive dy = finger moved down).
+/// A scroll's optional `x`/`y` is where the fingers are (normalized like pointer positions); without
+/// it, the sender scrolls wherever its cursor is in the window (the laptop trackpad).
 public enum InputKind: Codable, Equatable, Sendable {
     case pointerMove(x: Double, y: Double)
     case pointerDown(x: Double, y: Double, button: MouseButton)
     case pointerUp(x: Double, y: Double, button: MouseButton)
-    case scroll(dx: Double, dy: Double)
+    case scroll(dx: Double, dy: Double, x: Double? = nil, y: Double? = nil)
     case text(String)
     case key(SpecialKey)
     /// A key with modifiers held, e.g. ⌘C. `key` is one of `KeyNames`.

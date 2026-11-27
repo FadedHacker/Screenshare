@@ -12,11 +12,14 @@ public enum StreamTuning {
         return min(maxBitrate, max(minBitrate, Int(raw)))
     }
 
-    /// The size, in Mac points, to make a window so it fills a pane exactly. `textScale` above 1
-    /// makes the window smaller, so its text shows bigger on the phone.
-    public static func windowSize(for pane: PaneInfo, textScale: Double) -> (width: Double, height: Double) {
-        let scale = max(0.25, textScale)
-        return ((pane.pointWidth / scale).rounded(), (pane.pointHeight / scale).rounded())
+    /// The size, in Mac points, to make a window so that, drawn at the Mac screen's `hostScale`
+    /// (backingScaleFactor), it has exactly the pane's pixel size. Then the capture is 1:1 and text
+    /// stays sharp instead of being upscaled. `textScale` above 1 makes the window smaller, so its
+    /// text shows bigger on the phone (at the cost of some upscaling).
+    public static func windowSize(for pane: PaneInfo, textScale: Double, hostScale: Double) -> (width: Double, height: Double) {
+        let scale = textScale.isFinite ? max(0.25, textScale) : 1
+        let host = hostScale.isFinite && hostScale > 0 ? hostScale : 2
+        return ((Double(pane.pixelWidth) / host / scale).rounded(), (Double(pane.pixelHeight) / host / scale).rounded())
     }
 
     /// Shrinks a size to fit inside `limit`, keeping its aspect ratio.

@@ -27,26 +27,33 @@ public enum PacketCoder {
             body.bytes(try JSONEncoder().encode(message))
         case .videoFormat(let format):
             body.u8(PacketType.videoFormat.rawValue)
-            body.u8(UInt8(format.paneID))
+            body.u8(try checked(format.paneID))
             body.u8(format.codec.rawValue)
-            body.u16(UInt16(format.width))
-            body.u16(UInt16(format.height))
-            body.u8(UInt8(format.parameterSets.count))
+            body.u16(try checked(format.width))
+            body.u16(try checked(format.height))
+            body.u8(try checked(format.parameterSets.count))
             for set in format.parameterSets {
-                body.u16(UInt16(set.count))
+                body.u16(try checked(set.count))
                 body.bytes(set)
             }
         case .videoFrame(let frame):
             body.u8(PacketType.videoFrame.rawValue)
-            body.u8(UInt8(frame.paneID))
+            body.u8(try checked(frame.paneID))
             body.u8(frame.isKeyframe ? 1 : 0)
             body.u64(frame.timestampMicros)
             body.bytes(frame.data)
         }
+        guard body.data.count <= maxPacketSize else { throw FramingError.tooLarge(body.data.count) }
         var out = ByteWriter()
         out.u32(UInt32(body.data.count))
         out.bytes(body.data)
         return out.data
+    }
+
+    /// Values that come from a peer (pane IDs, sizes) can be out of range; throw instead of trapping.
+    private static func checked<T: FixedWidthInteger>(_ value: Int) throws -> T {
+        guard let v = T(exactly: value) else { throw FramingError.badValue }
+        return v
     }
 
     static func decodeBody(_ body: Data) throws -> Packet {
