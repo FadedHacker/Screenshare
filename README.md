@@ -19,14 +19,17 @@ Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  t
 
 - **Discovery:** the phone advertises `_screenshare._tcp` over Bonjour, and the Mac lists phones
   it finds. Peer-to-peer is on, so it also works when the two aren't on the same Wi-Fi.
-- **Pairing and encryption:** the first time, the phone shows a 6-digit code and you type it on the
-  Mac. The code never goes over the network: both sides turn it (with a random salt the phone
-  advertises) into a one-time TLS pre-shared key, and the phone then gives the Mac its own random
-  key. Both keep it in the Keychain, so later connects are automatic. Every connection is TLS
-  (ECDHE-PSK, ChaCha20-Poly1305); the Mac injects no input and streams no window until the phone
-  has proved its key, and the phone ignores any connection that hasn't. Three wrong codes throw the
-  code away and lock pairing for 30 s, doubling each time. Forget a pairing on either side
-  (phone: ••• › Paired Macs; Mac: Forget This Phone). The handshake is documented in `Framing.swift`.
+- **Pairing and encryption:** the first time, click **Pair…** on the Mac. Both screens then show
+  the same 6-digit code; tap **Match** on both if they're the same, or **Doesn't match** to stop.
+  Nothing is typed, so there's no secret to guess. Under the hood it's numeric comparison, as in
+  Bluetooth pairing: an X25519 key exchange in which the Mac commits to its key before it sees the
+  phone's, so a device in the middle can't steer the two codes to agree (a 1-in-a-million chance per
+  try, with both of you watching). Only after both taps does each side derive a 256-bit key and keep
+  it in the Keychain, so later connects are automatic. Every connection is TLS (ECDHE-PSK,
+  ChaCha20-Poly1305 only; any other suite is refused); the Mac injects no input and streams no window
+  until the phone has proved its key, and the phone ignores any connection that hasn't. Three failed
+  pairings lock pairing for 30 s, doubling each time. Forget a pairing on either side (phone: ••• ›
+  Paired Macs; Mac: Forget This Phone). The handshake is documented in `Framing.swift`.
 - **Layout:** `PaneLayout` decides how to divide the phone's screen. A display whose short side is
   at least 600 points and that is close to square counts as unfolded, and is split across its
   long side. Folding, unfolding or rotating sends a new layout, and the Mac restarts each stream
@@ -74,7 +77,8 @@ open Screenshare.xcodeproj
 2. Run **iOSReceiver** on your phone, and allow local network access when asked.
 3. Run **MacSender**. It lives in the menu bar (phone icon). Allow **Screen Recording** and
    **Accessibility** from its menu, then quit and reopen it so macOS applies them.
-4. Click **Pair…** next to your phone and type the code it shows. After that, **Connect** is enough.
+4. Click **Pair…** next to your phone. Check that both screens show the same code and tap **Match**
+   on both. After that, **Connect** is enough.
    To pair another Mac later, tap ••• › **Pair a new Mac** on the phone.
 5. Choose a window for each side.
 
@@ -83,7 +87,7 @@ Run the shared package's tests with `swift test --package-path Shared`.
 ## Status
 
 Both apps build unsigned and the shared tests pass; it hasn't been run on a device yet. The wire
-format is `protocolVersion` 4 (TLS and pairing), and the Mac refuses a phone on a different version, so
+format is `protocolVersion` 5 (TLS, and pairing by comparing codes), and the Mac refuses a phone on a different version, so
 build both apps from the same commit.
 
 - **Reconnects on its own.** If the phone drops off (locked, out of range), the Mac remembers which
@@ -93,11 +97,14 @@ build both apps from the same commit.
 
 Known gaps and next steps:
 
-- **Pairing isn't a PAKE.** TLS-PSK is the strongest code-based pairing Network.framework offers
-  (it has no SPAKE2/SRP). Someone only listening learns nothing, and someone guessing against the
-  phone gets 3 tries per code. But a device that actively pretends to be your phone at the moment
-  you type the code could test all million codes against the Mac's handshake. Pick the phone whose
-  name you expect; a PAKE would close this if one becomes available.
+- **Pairing depends on you comparing the codes.** A device pretending to be your phone can't
+  guess its way in any more, but if you tap Match on both screens without looking, a 1-in-a-million
+  match is still a match. The pairing connection itself uses a public TLS key, so it's encrypted but
+  nothing on it is trusted; the Mac reconnects with the new key before anything else happens.
+- **Pairing state can end up one-sided.** If the connection drops right after the last Match, one
+  side may have saved the pairing and the other not. Forget it on the side that has it and pair again.
+- **Failed-pairing lockouts are in memory.** Relaunching the app resets them (they only slow down
+  nuisance attempts; a lockout isn't what keeps pairing safe).
 - **One Mac at a time.** While one paired Mac is connected, another paired Mac can't take over the
   phone; disconnect the first one.
 - **Zooming is local.** Zooming in on the phone enlarges the existing pixels. Next: ask the Mac to
