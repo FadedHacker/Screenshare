@@ -44,6 +44,8 @@ final class SenderModel: ObservableObject {
     struct PairingUI: Equatable {
         /// The phone's Bonjour name.
         let phone: String
+        /// The phone's ID from its advert: failures are counted by this, never by the name.
+        let phoneID: String
         var sas: String?
         var confirmedHere = false
     }
@@ -69,8 +71,11 @@ final class SenderModel: ObservableObject {
     private var gate: SenderGate?
     /// The phone ID of the current connection.
     @Published private(set) var currentPhoneID: String?
-    /// Failed pairings with each phone.
-    @Published private(set) var limiters: [String: PairingRateLimiter] = [:]
+    /// Failed pairings with each phone and which pairings aren't confirmed yet, by phone ID.
+    /// Kept in UserDefaults so a relaunch doesn't reset a lockout.
+    @Published private(set) var ledger = LockoutPersistence.loadLedger() {
+        didSet { if ledger != oldValue { LockoutPersistence.save(ledger) } }
+    }
     private var active: [Int: ActiveStream] = [:]
     private var reconnectTask: Task<Void, Never>?
     /// The pairing connection (never used for anything but pairing) and its state machine.
@@ -162,7 +167,7 @@ final class SenderModel: ObservableObject {
 
     /// Seconds until this phone may be paired again after failed pairings (0 if now).
     func pairingWait(_ phone: Phone, now: Date = Date()) -> TimeInterval {
-        phone.phoneID.flatMap { limiters[$0]?.remaining(now: now) } ?? 0
+        phone.phoneID.map { ledger.remaining(for: $0, now: now) } ?? 0
     }
 
     /// Starts pairing with a phone that's open to it. Nothing is trusted on this connection: it
@@ -196,7 +201,7 @@ final class SenderModel: ObservableObject {
         let token = pairingToken
         let phoneID = advert.phoneID
         let macID = self.macID
-        pairingState = PairingUI(phone: phone.name)
+        pairingState = PairingUI(phone: phone.name, phoneID: phoneID)
         connection.onState = { [weak self, weak connection] state in
             guard let connection else { return }
             switch state {
@@ -273,13 +278,13 @@ final class SenderModel: ObservableObject {
             send(out)
         case .comparing(let sas, let confirmedHere):
             send(out)
-            pairingState = PairingUI(phone: ui.phone, sas: sas, confirmedHere: confirmedHere)
+            pairingState = PairingUI(phone: ui.phone, phoneID: ui.phoneID, sas: sas, confirmedHere: confirmedHere)
         case .paired(let phone):
-            // Both users confirmed and both tags checked out: only now is anything stored.
+            // Both users confirmed and both tags checked out: only now is anything stored. It's
+            // provisional until the first connect with the new key (see MacPairingLedger).
             store.save(phone)
             pairedPhones = store.peers()
-            limiters[phone.id] = nil
-            endPairing(sending: out.first, error: nil, failed: false)
+            endPairing(sending: out.first, error: nil, outcome: .paired)
             // Connect for real with the new long-term key once the phone is listening with it.
             reconnect = Reconnect(phone: ui.phone, assignments: [:])
             scheduleReconnect()
@@ -315,11 +320,12 @@ final class SenderModel: ObservableObject {
         }
     }
 
-    /// Ends the pairing attempt: send a last message if there is one, close, and count a failure.
-    private func endPairing(sending last: ControlMessage?, error: String?, failed: Bool = true) {
-        if failed, let id = phones.first(where: { $0.name == pairingState?.phone })?.phoneID {
-            limiters[id, default: PairingRateLimiter()].recordFailure()
-        }
+    /// Ends the pairing attempt: send a last message if there is one, close, and count a failure
+    /// if it got as far as the phone (the commit was sent).
+    private func endPairing(sending last: ControlMessage?, error: String?, outcome: MacPairingLedger.Outcome? = nil) {
+        let outcome = outcome ?? (pairingSession == nil ? .unreached : .failed)
+        if let ui = pairingState { ledger.attemptEnded(phoneID: ui.phoneID, outcome) }
+        let failed = outcome != .paired
         if let connection = pairingConnection {
             netQueue.async {
                 if let last { connection.sendAndClose(.control(last)) } else { connection.close() }
@@ -341,7 +347,7 @@ final class SenderModel: ObservableObject {
         if currentPhoneID == phoneID || reconnectID == phoneID { disconnect() }
         store.remove(id: phoneID)
         pairedPhones = store.peers()
-        limiters[phoneID] = nil
+        ledger.forget(phoneID: phoneID)
     }
 
     // MARK: - Connection
@@ -437,8 +443,15 @@ final class SenderModel: ObservableObject {
         if let tlsFailure, gate != nil {
             // The keys didn't match, so retrying won't help.
             reconnect = nil
-            errorMessage = "\(peer) didn't accept this Mac (TLS \(tlsFailure)). If you forgot this Mac on the phone, "
-                + "forget the phone here and pair again."
+            if let id = currentPhoneID, ledger.handshakeRefused(phoneID: id) == .dropKey {
+                // A pairing that only this side saved (the phone missed the last Match): drop it.
+                store.remove(id: id)
+                pairedPhones = store.peers()
+                errorMessage = "Pairing didn't finish on \(peer). Pair again."
+            } else {
+                errorMessage = "\(peer) didn't accept this Mac (TLS \(tlsFailure)). If you forgot this Mac on the phone, "
+                    + "forget the phone here and pair again."
+            }
         } else if link.deviceName != nil {
             // It was working: remember the windows and reconnect when the phone comes back.
             reconnect = Reconnect(phone: peer, assignments: assignments)
@@ -526,6 +539,8 @@ final class SenderModel: ObservableObject {
                 return
             }
             guard link.established(token, deviceName: hello.deviceName) else { return }
+            // The phone logged in with the key: a just-made pairing is confirmed on both sides.
+            if let id = currentPhoneID { _ = ledger.authenticated(phoneID: id) }
             // Keep the name the phone goes by now (it can be renamed).
             if let id = currentPhoneID, var phone = store.peer(id: id), let name = DeviceNaming.clean(hello.deviceName),
                phone.name != name {

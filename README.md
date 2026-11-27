@@ -27,8 +27,12 @@ Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  t
   try, with both of you watching). Only after both taps does each side derive a 256-bit key and keep
   it in the Keychain, so later connects are automatic. Every connection is TLS (ECDHE-PSK,
   ChaCha20-Poly1305 only; any other suite is refused); the Mac injects no input and streams no window
-  until the phone has proved its key, and the phone ignores any connection that hasn't. Three failed
-  pairings lock pairing for 30 s, doubling each time. Forget a pairing on either side (phone: ••• ›
+  until the phone has proved its key, and the phone ignores any connection that hasn't. If the
+  connection drops right after the last Match, the pairing sorts itself out: the Mac counts it only
+  once the phone logs in with the new key (and deletes it if the phone refuses it), and the phone
+  stays open to pairing until that Mac's first login, so you just click **Pair…** again. Three failed
+  pairings lock pairing for 30 s, doubling each time, and the lockout survives relaunching either
+  app (the Mac counts it per phone ID; attempts that never reach the phone don't count). Forget a pairing on either side (phone: ••• ›
   Paired Macs; Mac: Forget This Phone). The handshake is documented in `Framing.swift`.
 - **Layout:** `PaneLayout` decides how to divide the phone's screen. A display whose short side is
   at least 600 points and that is close to square counts as unfolded, and is split across its
@@ -101,10 +105,11 @@ Known gaps and next steps:
   guess its way in any more, but if you tap Match on both screens without looking, a 1-in-a-million
   match is still a match. The pairing connection itself uses a public TLS key, so it's encrypted but
   nothing on it is trusted; the Mac reconnects with the new key before anything else happens.
-- **Pairing state can end up one-sided.** If the connection drops right after the last Match, one
-  side may have saved the pairing and the other not. Forget it on the side that has it and pair again.
-- **Failed-pairing lockouts are in memory.** Relaunching the app resets them (they only slow down
-  nuisance attempts; a lockout isn't what keeps pairing safe).
+- **A spoofed phone can undo a brand-new pairing.** The Mac treats a just-paired phone as
+  unconfirmed until its first connection with the new key, and deletes the key if that handshake is
+  refused (that's how a pairing the phone never saved gets cleaned up). A device pretending to be
+  the phone during that first connect could make the Mac delete it, so you'd pair again. It can't
+  get in, though.
 - **One Mac at a time.** While one paired Mac is connected, another paired Mac can't take over the
   phone; disconnect the first one.
 - **Zooming is local.** Zooming in on the phone enlarges the existing pixels. Next: ask the Mac to

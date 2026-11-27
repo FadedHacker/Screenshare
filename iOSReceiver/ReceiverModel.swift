@@ -16,8 +16,11 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var deviceName: String
     /// Macs that have paired with this phone (names and keys from the Keychain).
     @Published private(set) var pairedMacs: [PairedPeer] = []
-    /// Whether the phone is open to pairing, or locked out after failed pairings.
-    @Published private(set) var pairing = PairingWindow()
+    /// Whether the phone is open to pairing, or locked out after failed pairings. The lockout is
+    /// kept in UserDefaults so a relaunch doesn't reset it.
+    @Published private(set) var pairing = PairingWindow(limiter: LockoutPersistence.loadLimiter()) {
+        didSet { if pairing.limiter != oldValue.limiter { LockoutPersistence.save(pairing.limiter) } }
+    }
     /// The pairing in progress: which Mac, and the code to compare once it's known.
     @Published private(set) var pairingPrompt: PairingPrompt?
     /// Why the last pairing stopped, shown as an alert.
@@ -233,7 +236,9 @@ final class ReceiverModel: ObservableObject {
             // Both users confirmed and both tags checked out: only now is anything stored.
             store.save(mac)
             pairedMacs = store.peers()
-            pairing.paired()
+            // Pairing stays open until this Mac logs in with the new key, in case it missed our
+            // tag and has to pair again.
+            pairing.paired(macID: mac.id)
             pairRequested = false
             // Leave the connection to the Mac to close once it has our tag; it reconnects with the new key.
             sendPairing(out, on: peer)
@@ -246,6 +251,7 @@ final class ReceiverModel: ObservableObject {
                 closing.close()
             }
             restartListener()
+            scheduleTick()
         case .failed(let failure):
             let alert: String?
             switch failure {
@@ -421,6 +427,11 @@ final class ReceiverModel: ObservableObject {
                 return
             }
             promote(p, mac: mac)
+            // Its first login confirms a new pairing: stop offering the public pairing key.
+            if pairing.macAuthenticated(mac.id, wanted: pairingWanted) {
+                restartListener()
+                scheduleTick()
+            }
         case .startPairing:
             startPairing(p, start: message)
         }
