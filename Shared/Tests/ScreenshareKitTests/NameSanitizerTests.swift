@@ -16,7 +16,9 @@ final class NameSanitizerTests: XCTestCase {
         guard let s else { return }
         for scalar in s.unicodeScalars {
             let category = scalar.properties.generalCategory
-            XCTAssertFalse([.control, .format, .lineSeparator, .paragraphSeparator].contains(category),
+            // ZWNJ/ZWJ and emoji tags are the only format characters `clean` keeps (R8-2).
+            let joinerOrTag = scalar.value == 0x200C || scalar.value == 0x200D || (0xE0020...0xE007F).contains(scalar.value)
+            XCTAssertFalse([.control, .format, .lineSeparator, .paragraphSeparator].contains(category) && !joinerOrTag,
                            "U+\(String(scalar.value, radix: 16, uppercase: true)) kept", file: file, line: line)
             XCTAssertFalse(CharacterSet.newlines.contains(scalar), file: file, line: line)
             XCTAssertFalse(DeviceNaming.separatorLookAlikes.contains(scalar), file: file, line: line)
@@ -42,10 +44,13 @@ final class NameSanitizerTests: XCTestCase {
     }
 
     func testStripsZeroWidthAndOtherFormatCharacters() {
-        for scalar in ["\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}", "\u{00AD}", "\u{180E}",
+        for scalar in ["\u{200B}", "\u{2060}", "\u{FEFF}", "\u{00AD}", "\u{180E}",
                        "\u{E0041}", "\u{FFF9}"] {
             XCTAssertEqual(DeviceNaming.clean("Ga\(scalar)ge"), "Gage")
         }
+        // ZWNJ/ZWJ between two letters are kept (R8-2); next to a removed character they aren't.
+        XCTAssertEqual(DeviceNaming.clean("Ga\u{200C}ge"), "Ga\u{200C}ge")
+        XCTAssertEqual(DeviceNaming.clean("Ga\u{200B}\u{200D}ge"), "Gage")
     }
 
     func testLineAndParagraphSeparatorsAnywhere() {
@@ -189,5 +194,142 @@ final class NameSanitizerTests: XCTestCase {
         XCTAssertEqual(tricky.accessibilityName, iso("Phone Paired"))
         XCTAssertTrue(tricky.accessibilityValue.hasPrefix("paired, ID "))
         XCTAssertEqual(DeviceNaming.spoken("3fa2"), "3 f a 2")
+    }
+
+    // MARK: - R8-2: joiners and emoji tag sequences in real names
+
+    private let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"          // 👨‍👩‍👧
+    private let scotland = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}"
+
+    func testFamilyEmojiKeepsZWJ() {
+        XCTAssertEqual(DeviceNaming.clean("\(family) iPhone"), "\(family) iPhone")
+        XCTAssertEqual(DeviceNaming.clean("\(family) iPhone")?.first.map(String.init), family)
+        // Heart on fire: VS16 before the ZWJ is a visible neighbour too.
+        let heartOnFire = "\u{2764}\u{FE0F}\u{200D}\u{1F525}"
+        XCTAssertEqual(DeviceNaming.clean(heartOnFire), heartOnFire)
+    }
+
+    func testScotlandFlagKeepsTagSequence() {
+        XCTAssertEqual(DeviceNaming.clean("\(scotland) phone"), "\(scotland) phone")
+        XCTAssertEqual(DeviceNaming.clean("\(scotland) phone")?.count, 7)
+        // Pirate flag (black flag + ZWJ + skull and crossbones) is fine too.
+        let pirate = "\u{1F3F4}\u{200D}\u{2620}\u{FE0F}"
+        XCTAssertEqual(DeviceNaming.clean(pirate), pirate)
+    }
+
+    func testPersianNameKeepsZWNJ() {
+        let persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}"   // می‌خواهم
+        XCTAssertEqual(DeviceNaming.clean(persian), persian)
+        XCTAssertEqual(DeviceNaming.clean("\(persian) iPhone"), "\(persian) iPhone")
+        // Devanagari: ZWJ/ZWNJ after a virama select a half form; kept between the two letters.
+        let hindi = "\u{0915}\u{094D}\u{200D}\u{0937}"
+        XCTAssertEqual(DeviceNaming.clean(hindi), hindi)
+    }
+
+    func testStrayJoinersRemoved() {
+        for zw in ["\u{200D}", "\u{200C}"] {
+            XCTAssertEqual(DeviceNaming.clean("\(zw)Gage"), "Gage")                 // start
+            XCTAssertEqual(DeviceNaming.clean("Gage\(zw)"), "Gage")                 // end
+            XCTAssertEqual(DeviceNaming.clean("Ga\(zw)\(zw)ge"), "Gage")            // doubled
+            XCTAssertEqual(DeviceNaming.clean("Gage \(zw)Phone"), "Gage Phone")     // next to a space
+            XCTAssertEqual(DeviceNaming.clean("Gage\(zw) Phone"), "Gage Phone")
+            XCTAssertEqual(DeviceNaming.clean("Gage\(zw)\u{00B7}Phone"), "Gage Phone") // next to a ·
+            XCTAssertEqual(DeviceNaming.clean("Ga\u{202E}\(zw)ge"), "Gage")         // next to a removed bidi
+            XCTAssertNil(DeviceNaming.clean(zw))
+            XCTAssertNil(DeviceNaming.clean("\(zw) \(zw)"))
+        }
+        XCTAssertEqual(DeviceNaming.clean("\u{200D}\(family)\u{200D}"), family)
+        // ZWJ next to FSI/RLO still can't smuggle a bidi control through.
+        XCTAssertEqual(DeviceNaming.clean("a\u{200D}\u{2068}b"), "ab")
+    }
+
+    func testLoneTagCharactersRemoved() {
+        XCTAssertEqual(DeviceNaming.clean("Ga\u{E0041}ge"), "Gage")
+        XCTAssertEqual(DeviceNaming.clean("Gage\u{E007F}"), "Gage")                  // cancel alone
+        XCTAssertEqual(DeviceNaming.clean("\u{E0067}\u{E0062}\u{E007F}x"), "x")      // no black-flag base
+        XCTAssertEqual(DeviceNaming.clean("\u{1F3F4}\u{E0067}\u{E0062}"), "\u{1F3F4}") // no cancel
+        XCTAssertEqual(DeviceNaming.clean("\u{1F3F4}\u{E007F}"), "\u{1F3F4}")         // no tag spec
+        XCTAssertEqual(DeviceNaming.clean("A\u{1F3F4}\u{E0067}x\u{E007F}"), "A\u{1F3F4}x") // interrupted
+        XCTAssertNil(DeviceNaming.clean("\u{E0020}\u{E007F}"))
+    }
+
+    func testTruncatesAtZWJSequenceBoundary() {
+        // 3 families = 54 bytes; a 4th would pass 63, so it's dropped whole, never cut at a ZWJ.
+        let cut = DeviceNaming.clean(String(repeating: family, count: 5))!
+        XCTAssertEqual(cut, String(repeating: family, count: 3))
+        XCTAssertFalse(cut.unicodeScalars.last == "\u{200D}")
+        // Grapheme limit: 39 letters + a family emoji keeps the family; 40 + family drops it whole.
+        let a39 = String(repeating: "a", count: 39), a40 = String(repeating: "a", count: 40)
+        XCTAssertEqual(DeviceNaming.clean(a39 + "\u{1F44D}")?.count, 40)
+        XCTAssertEqual(DeviceNaming.clean(a40 + family), a40)
+        // A letter + ZWJ cut at the limit doesn't leave a dangling joiner.
+        let joinedAtLimit = DeviceNaming.clean(a40 + "\u{200D}b")!
+        XCTAssertEqual(joinedAtLimit, a40)
+        XCTAssertEqual(DeviceNaming.clean(joinedAtLimit), joinedAtLimit)
+        // A Scotland flag (28 bytes) at the byte limit is kept whole or dropped whole.
+        let flagCut = DeviceNaming.clean(String(repeating: "a", count: 36) + scotland)!
+        XCTAssertEqual(flagCut, String(repeating: "a", count: 36))
+    }
+
+    func testJoinersIdempotentAndLookAlikeUnchanged() {
+        for raw in ["\(family) iPhone", "\(scotland)\(scotland)", "\u{0645}\u{06CC}\u{200C}\u{062E}",
+                    "\u{200D}a\u{200D}\u{200D}b\u{200D}", String(repeating: "a\u{200D}", count: 50)] {
+            let once = DeviceNaming.clean(raw)
+            XCTAssertEqual(once.flatMap(DeviceNaming.clean), once, raw)
+            assertClean(once)
+        }
+        // Look-alike detection still ignores the joiners.
+        XCTAssertEqual(DeviceNaming.lookAlikeKey("Ga\u{200C}ge"), DeviceNaming.lookAlikeKey("Gage"))
+        // In a row label the name is still isolated; the joiners stay inside the isolate.
+        let row = NearbyList.build([c("\(family) iPhone", id(7))], paired: [:]).rows[0]
+        XCTAssertEqual(row.name, "\(family) iPhone")
+        XCTAssertTrue(row.label.hasPrefix(iso("\(family) iPhone")))
+    }
+
+    // MARK: - R8-1: rename preview
+
+    func testRenamePreviewRemovedCharacters() {
+        let p = DeviceNaming.renamePreview("Gage · Phone", current: "iPhone")
+        XCTAssertEqual(p.outcome, .changed)
+        XCTAssertEqual(p.name, "Gage Phone")
+        XCTAssertTrue(p.removedCharacters)
+        XCTAssertFalse(p.shortened)
+        XCTAssertEqual(p.notes, ["Some characters aren't allowed and were removed."])
+        XCTAssertTrue(DeviceNaming.renamePreview("Gage\u{202E}", current: "x").removedCharacters)
+    }
+
+    func testRenamePreviewShortened() {
+        let p = DeviceNaming.renamePreview(String(repeating: "b", count: 50), current: "iPhone")
+        XCTAssertEqual(p.outcome, .changed)
+        XCTAssertEqual(p.name?.count, 40)
+        XCTAssertTrue(p.shortened)
+        XCTAssertFalse(p.removedCharacters)
+        XCTAssertEqual(p.notes, ["Shortened to 40 characters."])
+    }
+
+    func testRenamePreviewPlainAndSpacingOnly() {
+        // Tidying spaces or keeping real joiners isn't "removed".
+        for typed in ["  Gage's   iPhone ", "\(family) phone", "\u{0645}\u{06CC}\u{200C}\u{062E}"] {
+            let p = DeviceNaming.renamePreview(typed, current: "iPhone")
+            XCTAssertEqual(p.outcome, .changed, typed)
+            XCTAssertTrue(p.notes.isEmpty, typed)
+        }
+        // A stray joiner is removed and reported.
+        XCTAssertTrue(DeviceNaming.renamePreview("Gage\u{200D}", current: "x").removedCharacters)
+    }
+
+    func testRenameThatCleansToEmptyIsInvalid() {
+        for typed in ["", "   ", "\u{200B}", "\u{202E}\u{2066}", "\u{00B7}", "\u{200D}", "\u{E0041}"] {
+            let p = DeviceNaming.renamePreview(typed, current: "Gage's iPhone")
+            XCTAssertEqual(p.outcome, .invalid, typed.debugDescription)
+            XCTAssertNil(p.name)
+        }
+        XCTAssertTrue(DeviceNaming.renamePreview("   ", current: "x").isBlank)
+        XCTAssertFalse(DeviceNaming.renamePreview("\u{200B}", current: "x").isBlank)
+    }
+
+    func testRenamePreviewUnchanged() {
+        XCTAssertEqual(DeviceNaming.renamePreview("Gage's iPhone ", current: "Gage's iPhone").outcome, .unchanged)
+        XCTAssertEqual(DeviceNaming.renamePreview("Gage's\u{202E} iPhone", current: "Gage's iPhone").outcome, .unchanged)
     }
 }

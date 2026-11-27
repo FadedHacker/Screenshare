@@ -31,7 +31,6 @@ struct ContentView: View {
     @AppStorage("fillScreen") private var fillScreen = false
     @State private var keyboardUp = false
     @State private var renaming = false
-    @State private var newName = ""
     @State private var forgetting: PairedPeer?
 
     private var preference: LayoutPreference { LayoutPreference(rawValue: preferenceRaw) ?? .automatic }
@@ -71,12 +70,8 @@ struct ContentView: View {
         .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) { controls }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
-        .alert("Rename this phone", isPresented: $renaming) {
-            TextField("Name", text: $newName)
-            Button("Save") { model.rename(newName) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This is the name your Mac shows in its list of phones.")
+        .sheet(isPresented: $renaming) {
+            RenameSheet(current: model.deviceName) { model.rename($0) }
         }
         .alert("Forget \(DeviceNaming.display(forgetting?.name, fallback: "this Mac"))?", isPresented: Binding(get: { forgetting != nil },
                                                                               set: { if !$0 { forgetting = nil } })) {
@@ -153,7 +148,6 @@ struct ContentView: View {
                 }
             }
             Button {
-                newName = model.deviceName
                 renaming = true
             } label: {
                 Label("Rename this phone…", systemImage: "pencil")
@@ -188,6 +182,101 @@ struct ContentView: View {
                 .opacity(fillScreen ? 0.15 : 0.7)
         }
         .padding(10)
+    }
+}
+
+/// Renaming the phone (R8-1): shows the name the Mac will see as the user types, says when
+/// characters were removed or the name was shortened, and won't save a name that cleans to nothing.
+/// Each note and error is announced to VoiceOver when it appears.
+private struct RenameSheet: View {
+    let current: String
+    let save: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed: String
+    @FocusState private var focused: Bool
+
+    init(current: String, save: @escaping (String) -> Void) {
+        self.current = current
+        self.save = save
+        _typed = State(initialValue: current)
+    }
+
+    private var preview: DeviceNaming.RenamePreview { DeviceNaming.renamePreview(typed, current: current) }
+
+    private var error: String? {
+        guard preview.outcome == .invalid else { return nil }
+        return preview.isBlank ? "Enter a name. The phone keeps its name \(DeviceNaming.isolated(current))."
+            : "None of these characters can be shown. The phone keeps its name \(DeviceNaming.isolated(current))."
+    }
+
+    /// The notes or error on screen. VoiceOver hears about it when it changes (not on every
+    /// keystroke), with the name that will be used.
+    private var notices: [String] { error.map { [$0] } ?? preview.notes }
+
+    private var announcement: String {
+        if let error { return error }
+        guard let name = preview.name else { return "" }
+        return (["Shows on your Mac as \(DeviceNaming.isolated(name))."] + preview.notes).joined(separator: " ")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $typed)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit(commit)
+                        .accessibilityHint("This is the name your Mac shows in its list of phones.")
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let error {
+                            Label(error, systemImage: "exclamationmark.circle")
+                                .foregroundStyle(.red)
+                        } else {
+                            if let name = preview.name, name != typed.trimmingCharacters(in: .whitespaces) {
+                                Text("Shows on your Mac as: \(DeviceNaming.isolated(name))")
+                            }
+                            ForEach(preview.notes, id: \.self) { Text($0) }
+                            if preview.outcome == .unchanged {
+                                Text("That's already this phone's name.")
+                            } else if preview.notes.isEmpty {
+                                Text("This is the name your Mac shows in its list of phones.")
+                            }
+                        }
+                    }
+                    // Read as one element; changes are announced below.
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .navigationTitle("Rename this phone")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: commit).disabled(preview.outcome == .invalid)
+                }
+            }
+            .onAppear { focused = true }
+            .onChange(of: notices) { _, new in
+                guard !new.isEmpty, !announcement.isEmpty else { return }
+                AccessibilityNotification.Announcement(announcement).post()
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func commit() {
+        switch preview.outcome {
+        case .invalid:
+            // Keep the old name and say why (the error is already on screen).
+            if let error { AccessibilityNotification.Announcement(error).post() }
+        case .unchanged:
+            dismiss()
+        case .changed:
+            if let name = preview.name { save(name) }
+            dismiss()
+        }
     }
 }
 

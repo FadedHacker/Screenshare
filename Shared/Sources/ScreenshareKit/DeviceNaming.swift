@@ -30,35 +30,144 @@ public enum DeviceNaming {
     /// types. Everything shown goes through this, then `isolated` when it's put into other text.
     /// - removes every control (Cc) and format (Cf) character: C0/C1 controls (BEL, tab, …), bidi
     ///   embeddings/overrides/isolates/marks (U+202A–E, U+2066–9, U+200E/F, U+061C), zero-width
-    ///   characters (U+200B–D, U+2060, U+FEFF), soft hyphen, tags;
+    ///   characters (U+200B, U+2060, U+FEFF), soft hyphen, tags, with two exceptions that real names
+    ///   need (R8-2):
+    ///   - ZWNJ/ZWJ (U+200C/D) are kept when both neighbours are visible characters (so family
+    ///     emoji and Persian/Indic names survive); at the start or end, doubled, or next to a space,
+    ///     a removed character or a `·` they're still removed;
+    ///   - tag characters (U+E0020–E007F) are kept only in a whole emoji tag sequence: U+1F3F4, one
+    ///     or more of U+E0020–E007E, then U+E007F (e.g. the Scotland flag). Lone tags are removed.
     /// - removes line and paragraph separators (Zl/Zp: U+2028, U+2029) and other newlines anywhere
     ///   in the name, not just at the ends;
     /// - replaces the suffix separator `·` and its look-alikes with a space;
     /// - collapses every run of whitespace to one space and trims the ends;
     /// - NFC-normalizes, then keeps at most `maxGraphemes` whole characters and `maxBytes` UTF-8
-    ///   bytes (the Bonjour limit), never cutting a character in half.
+    ///   bytes (the Bonjour limit), never cutting a character (grapheme cluster, so an emoji ZWJ or
+    ///   tag sequence) in half.
     /// Nil if nothing is left. Idempotent: `clean(clean(x)!) == clean(x)`.
     public static func clean(_ name: String) -> String? {
+        let full = filtered(name)
+        var result = ""
+        for character in full {
+            guard result.count < maxGraphemes,
+                  result.utf8.count + String(character).utf8.count <= maxBytes else { break }
+            result.append(character)
+        }
+        // A cut can end on a letter + ZWJ/ZWNJ cluster; filtering again drops the dangling joiner.
+        result = filtered(result)
+        return result.isEmpty ? nil : result
+    }
+
+    /// `clean` without the length limits: filtered, whitespace-collapsed, trimmed and NFC.
+    static func filtered(_ name: String) -> String {
+        let scalars = Array(name.unicodeScalars)
+        let keptTags = tagSequenceIndices(scalars)
+        func isVisible(_ i: Int) -> Bool {
+            guard scalars.indices.contains(i) else { return false }
+            let s = scalars[i]
+            return !isRemoved(s) && !isSpaceLike(s)
+        }
         var out = String.UnicodeScalarView()
         var pendingSpace = false
-        for s in name.unicodeScalars {
-            if isRemoved(s) { continue }
-            if isSpaceLike(s) {
+        for (i, s) in scalars.enumerated() {
+            if isJoiner(s) {
+                // Kept only between two visible characters (raw neighbours, so doubled ones go).
+                guard isVisible(i - 1), isVisible(i + 1) else { continue }
+            } else if isTag(s) {
+                guard keptTags.contains(i) else { continue }
+            } else if isRemoved(s) {
+                continue
+            } else if isSpaceLike(s) {
                 pendingSpace = !out.isEmpty
                 continue
             }
             if pendingSpace { out.append(" "); pendingSpace = false }
             out.append(s)
         }
-        let normalized = String(out).precomposedStringWithCanonicalMapping
-        var result = ""
-        for character in normalized {
-            guard result.count < maxGraphemes,
-                  result.utf8.count + String(character).utf8.count <= maxBytes else { break }
-            result.append(character)
+        return String(out).precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func isJoiner(_ s: Unicode.Scalar) -> Bool { s.value == 0x200C || s.value == 0x200D }
+    private static func isTag(_ s: Unicode.Scalar) -> Bool { (0xE0020...0xE007F).contains(s.value) }
+
+    /// Indices of tag characters that are part of a valid emoji tag sequence
+    /// (U+1F3F4, U+E0020–E007E ×1+, U+E007F).
+    private static func tagSequenceIndices(_ scalars: [Unicode.Scalar]) -> Set<Int> {
+        var kept = Set<Int>()
+        var i = 0
+        while i < scalars.count {
+            guard scalars[i].value == 0x1F3F4 else { i += 1; continue }
+            var j = i + 1
+            while j < scalars.count, (0xE0020...0xE007E).contains(scalars[j].value) { j += 1 }
+            if j > i + 1, j < scalars.count, scalars[j].value == 0xE007F {
+                kept.formUnion((i + 1)...j)
+                i = j + 1
+            } else {
+                i = max(j, i + 1)
+            }
         }
-        result = result.trimmingCharacters(in: .whitespaces)
-        return result.isEmpty ? nil : result
+        return kept
+    }
+
+    // MARK: - Renaming (R8-1)
+
+    /// What saving a typed name would do, so the rename UI can show it before saving.
+    public struct RenamePreview: Equatable {
+        public enum Outcome: Equatable {
+            /// Nothing that can be shown is left; the phone keeps its current name.
+            case invalid
+            /// Cleans to the current name.
+            case unchanged
+            /// Saves as `name`.
+            case changed
+        }
+        public let outcome: Outcome
+        /// The name that would be used (`clean(typed)`), nil when invalid.
+        public let name: String?
+        /// Characters that aren't allowed (controls, invisible characters, `·` look-alikes) were removed.
+        public let removedCharacters: Bool
+        /// The name was cut to `maxGraphemes` characters / `maxBytes` bytes.
+        public let shortened: Bool
+        /// The typed text was empty or only spaces (as opposed to only disallowed characters).
+        public let isBlank: Bool
+
+        /// Short notes for the user, in order, also announced to VoiceOver.
+        public var notes: [String] {
+            var notes: [String] = []
+            if removedCharacters { notes.append("Some characters aren't allowed and were removed.") }
+            if shortened, let name { notes.append("Shortened to \(name.count) characters.") }
+            return notes
+        }
+    }
+
+    /// The preview for renaming to `typed` when the current name is `current`.
+    public static func renamePreview(_ typed: String, current: String) -> RenamePreview {
+        let full = filtered(typed)
+        let cleaned = clean(typed)
+        // What's left if only spacing is tidied: anything else that differs was removed.
+        let spacingOnly = collapsedWhitespace(typed).precomposedStringWithCanonicalMapping
+        let removed = full != spacingOnly
+        let shortened = cleaned != nil && cleaned != full
+        let outcome: RenamePreview.Outcome
+        if cleaned == nil { outcome = .invalid } else if cleaned == clean(current) { outcome = .unchanged } else { outcome = .changed }
+        return RenamePreview(outcome: outcome, name: cleaned, removedCharacters: removed, shortened: shortened,
+                             isBlank: spacingOnly.isEmpty)
+    }
+
+    /// Runs of Unicode white space collapsed to one space, ends trimmed. Nothing removed.
+    private static func collapsedWhitespace(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        var pendingSpace = false
+        for scalar in s.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            if category == .spaceSeparator || scalar.properties.isWhitespace {
+                pendingSpace = !out.isEmpty
+                continue
+            }
+            if pendingSpace { out.append(" "); pendingSpace = false }
+            out.append(scalar)
+        }
+        return String(out)
     }
 
     /// `clean(name)`, or `fallback` if nothing is left, wrapped in `isolated`, ready to put into text.

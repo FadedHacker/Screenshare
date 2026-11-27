@@ -93,7 +93,8 @@ final class ReceiverModel: ObservableObject {
         return DeviceNaming.defaultName(systemName: UIDevice.current.name, model: UIDevice.current.model, suffix: suffix)
     }
 
-    /// Renames the phone and advertises it under the new name.
+    /// Renames the phone and advertises it under the new name. The rename sheet shows the cleaned
+    /// name (`DeviceNaming.renamePreview`) and only calls this with a valid, different name.
     func rename(_ name: String) {
         guard let name = DeviceNaming.clean(name), name != deviceName else { return }
         UserDefaults.standard.set(name, forKey: Self.nameKey)
