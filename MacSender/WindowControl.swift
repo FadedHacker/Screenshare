@@ -40,13 +40,12 @@ final class WindowControl {
         guard let current = frame else { return nil }
         if originalFrame == nil { originalFrame = current }
 
-        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: current.midX, y: NSScreen.screens[0].frame.maxY - current.midY)) }
-            ?? NSScreen.main
         var target = size
         var origin = current.origin
-        if let screen {
+        // The screen list can be empty for a moment while displays are reconfigured.
+        if let screen = Self.screen(containing: current), let primary = NSScreen.screens.first {
             // Convert the visible frame to top-left coordinates.
-            let primaryMaxY = NSScreen.screens[0].frame.maxY
+            let primaryMaxY = primary.frame.maxY
             let visible = screen.visibleFrame
             let top = primaryMaxY - visible.maxY
             let fitted = StreamTuning.fit(width: size.width, height: size.height, within: visible.width, visible.height)
@@ -57,6 +56,29 @@ final class WindowControl {
         set(kAXPositionAttribute, origin)
         set(kAXSizeAttribute, target)
         return frame
+    }
+
+    /// The screen a window (global, top-left origin) is mostly on.
+    static func screen(containing frame: CGRect) -> NSScreen? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        let center = CGPoint(x: frame.midX, y: primary.frame.maxY - frame.midY)
+        return NSScreen.screens.first { $0.frame.contains(center) } ?? NSScreen.main
+    }
+
+    /// Pixels per point of the screen the window is on (2 on Retina).
+    static func backingScale(for frame: CGRect?) -> Double {
+        guard let frame, let screen = screen(containing: frame) else { return Double(NSScreen.main?.backingScaleFactor ?? 2) }
+        return Double(screen.backingScaleFactor)
+    }
+
+    /// True if this window is the focused window of the frontmost app, so a click lands on it.
+    var isFrontmost: Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        // swiftlint:disable:next force_cast
+        return CFEqual(value as! AXUIElement, element)
     }
 
     func restore() {
