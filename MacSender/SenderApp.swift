@@ -18,9 +18,6 @@ struct SenderApp: App {
 
 struct SenderMenu: View {
     @EnvironmentObject private var model: SenderModel
-    /// The unpaired phone whose code is being typed.
-    @State private var pairingWith: String?
-    @State private var code = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -110,7 +107,9 @@ struct SenderMenu: View {
             Image(systemName: paired != nil ? "iphone" : "iphone.slash")
             Text(phone.name)
             Spacer()
-            if model.connectingName == phone.name {
+            if model.pairingState?.phone == phone.name {
+                Text("Pairing…").foregroundStyle(.secondary)
+            } else if model.connectingName == phone.name {
                 ProgressView().controlSize(.small)
                 Text(paired != nil ? "Connecting…" : "Pairing…").foregroundStyle(.secondary)
                 Button("Cancel") { model.cancelConnect() }
@@ -119,13 +118,10 @@ struct SenderMenu: View {
             } else if paired != nil {
                 Button("Connect") { model.connect(phone) }
                     .disabled(model.isConnecting)
-            } else if phone.advert?.pairingSalt != nil {
-                Button("Pair…") {
-                    pairingWith = phone.name
-                    code = ""
-                    model.errorMessage = nil
-                }
-                .disabled(model.isConnecting || pairingWith == phone.name)
+            } else if phone.advert?.pairable == true {
+                Button("Pair…") { model.pair(phone) }
+                    .disabled(model.isConnecting || model.pairingState != nil)
+                    .accessibilityHint("Shows a code to compare with the one on \(phone.name).")
             } else {
                 Text("Not paired").font(.caption).foregroundStyle(.secondary)
             }
@@ -135,35 +131,55 @@ struct SenderMenu: View {
                 Button("Forget This Phone") { model.forget(phoneID: paired.id) }
             }
         }
-        if paired == nil, model.incompatibility(phone) == nil, model.connectingName != phone.name {
-            if pairingWith == phone.name, phone.advert?.pairingSalt != nil {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Type the code shown on \(phone.name).").font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        TextField("123 456", text: $code)
-                            .font(.system(.title3, design: .monospaced))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 120)
-                            .onSubmit { submitCode(phone) }
-                        Button("Pair") { submitCode(phone) }
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(PairingCode.normalize(code) == nil)
-                        Button("Cancel") { pairingWith = nil }
-                    }
-                }
-                .padding(.leading, 24)
-            } else if phone.advert?.pairingSalt == nil {
-                Text("To pair, tap ••• › Pair a new Mac on the phone.")
-                    .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
-            }
+        if let pairing = model.pairingState, pairing.phone == phone.name {
+            pairingPanel(pairing)
+        } else if paired == nil, model.incompatibility(phone) == nil, model.connectingName != phone.name,
+                  phone.advert?.pairable != true {
+            Text("To pair, tap ••• › Pair a new Mac on the phone.")
+                .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
         }
     }
 
-    private func submitCode(_ phone: Phone) {
-        guard PairingCode.normalize(code) != nil else { return }
-        model.pair(phone, code: code)
-        code = ""
-        pairingWith = nil
+    /// The code to compare with the phone's, and Match / Doesn't match.
+    @ViewBuilder
+    private func pairingPanel(_ pairing: SenderModel.PairingUI) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let sas = pairing.sas {
+                Text("Does \(pairing.phone) show this code?").font(.caption).foregroundStyle(.secondary)
+                Text(PairingCode.display(sas))
+                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                    .accessibilityLabel("Pairing code \(PairingCode.spoken(sas))")
+                if pairing.confirmedHere {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Now tap Match on the phone.").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Cancel") { model.rejectPairing(mismatch: false) }
+                            .accessibilityLabel("Cancel pairing")
+                    }
+                } else {
+                    HStack {
+                        Button("Match") { model.confirmPairing() }
+                            .keyboardShortcut(.defaultAction)
+                            .accessibilityLabel("Codes match")
+                            .accessibilityHint("Pairs only if the phone shows exactly the same code.")
+                        Button("Doesn't match", role: .destructive) { model.rejectPairing(mismatch: true) }
+                            .accessibilityLabel("Codes don't match")
+                            .accessibilityHint("Stops pairing.")
+                    }
+                }
+            } else {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Connecting to \(pairing.phone)…").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel") { model.rejectPairing(mismatch: false) }
+                        .accessibilityLabel("Cancel pairing")
+                }
+            }
+        }
+        .padding(.leading, 24)
+        .accessibilityElement(children: .contain)
     }
 
     private func connected(_ name: String) -> some View {

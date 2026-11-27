@@ -63,8 +63,8 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: fillScreen ? .all : [])
         .background(Color.black.ignoresSafeArea())
         .overlay {
-            // While a code is showing: always before the first Mac pairs, or when asked for.
-            if model.pairRequested || (!model.isConnected && model.pairing.state != .closed) {
+            // While open to pairing: always before the first Mac pairs, or when asked for.
+            if model.pairingPrompt != nil || model.pairRequested || (!model.isConnected && model.pairing.state != .closed) {
                 PairingCard()
             }
         }
@@ -86,7 +86,13 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) { forgetting = nil }
         } message: {
-            Text("It won't be able to connect until you pair it again with a new code.")
+            Text("It won't be able to connect until you pair it again.")
+        }
+        .alert("Pairing stopped", isPresented: Binding(get: { model.pairingAlert != nil },
+                                                       set: { if !$0 { model.pairingAlert = nil } })) {
+            Button("OK", role: .cancel) { model.pairingAlert = nil }
+        } message: {
+            Text(model.pairingAlert ?? "")
         }
     }
 
@@ -182,30 +188,61 @@ struct ContentView: View {
     }
 }
 
-/// The pairing code to type on the Mac, or how long until a new one after too many wrong codes.
+/// Pairing: waiting for a Mac, then the code to compare with the Mac's and Match / Doesn't match,
+/// or how long until pairing opens again after failed pairings.
 private struct PairingCard: View {
     @EnvironmentObject private var model: ReceiverModel
 
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "lock.laptopcomputer").font(.system(size: 36, weight: .light))
-            switch model.pairing.state {
-            case .open(let offer):
-                Text("Pair with your Mac").font(.headline)
-                Text(PairingCode.display(offer.code))
-                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
-                    .accessibilityLabel(offer.code.map(String.init).joined(separator: " "))
-                Text("In Screenshare on your Mac, choose “\(model.deviceName)” and type this code.")
-                    .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
-            case .lockedOut(let until):
-                Text("Too many wrong codes").font(.headline)
-                Text("A new code appears in \(Text(until, style: .relative)).")
-                    .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
-            case .closed:
-                ProgressView()
-            }
-            if model.pairRequested {
-                Button("Cancel") { model.cancelPairing() }
+                .accessibilityHidden(true)
+            if let prompt = model.pairingPrompt {
+                if let sas = prompt.sas {
+                    Text("Does \(prompt.macName) show this code?").font(.headline).multilineTextAlignment(.center)
+                    Text(PairingCode.display(sas))
+                        .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                        .accessibilityLabel("Pairing code \(PairingCode.spoken(sas))")
+                    if prompt.confirmedHere {
+                        ProgressView()
+                        Text("Now click Match on your Mac.")
+                            .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                        Button("Cancel") { model.rejectPairing() }
+                            .accessibilityLabel("Cancel pairing")
+                    } else {
+                        Text("Only tap Match if the codes are exactly the same.")
+                            .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Button("Doesn't match", role: .destructive) { model.rejectPairing(mismatch: true) }
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("Codes don't match")
+                                .accessibilityHint("Stops pairing.")
+                            Button("Match") { model.confirmPairing() }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityLabel("Codes match")
+                                .accessibilityHint("Pairs only if your Mac shows exactly the same code.")
+                        }
+                    }
+                } else {
+                    ProgressView()
+                    Text("Connecting to \(prompt.macName)…").font(.callout).foregroundStyle(.secondary)
+                }
+            } else {
+                switch model.pairing.state {
+                case .open:
+                    Text("Ready to pair").font(.headline)
+                    Text("In Screenshare on your Mac, click Pair… next to “\(model.deviceName)”. Both screens will show a code to compare.")
+                        .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                case .lockedOut(let until):
+                    Text("Pairing paused").font(.headline)
+                    Text("Pairing failed too often. You can try again in \(Text(until, style: .relative)).")
+                        .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                case .closed:
+                    ProgressView()
+                }
+                if model.pairRequested {
+                    Button("Cancel") { model.cancelPairing() }
+                }
             }
         }
         .padding(24)

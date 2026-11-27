@@ -6,7 +6,7 @@ import ScreenshareKit
 struct Phone: Identifiable, Hashable {
     let name: String
     let endpoint: NWEndpoint
-    /// What the phone advertises (its ID, version, and a pairing salt while it shows a code).
+    /// What the phone advertises (its ID, version, and whether it's open to pairing).
     /// Nil for a phone on protocol 3 or older.
     let advert: PhoneAdvert?
     var id: String { name }
@@ -38,6 +38,15 @@ final class SenderModel: ObservableObject {
     @Published private(set) var reconnect: Reconnect?
     /// Phones this Mac has paired with (names and keys from the Keychain).
     @Published private(set) var pairedPhones: [PairedPeer] = []
+    /// The pairing in progress, if any: which phone, and the code to compare once it's known.
+    @Published private(set) var pairingState: PairingUI?
+
+    struct PairingUI: Equatable {
+        /// The phone's Bonjour name.
+        let phone: String
+        var sas: String?
+        var confirmedHere = false
+    }
 
     var connectedName: String? { link.deviceName }
     var connectingName: String? { link.isConnecting ? link.peer : nil }
@@ -60,10 +69,14 @@ final class SenderModel: ObservableObject {
     private var gate: SenderGate?
     /// The phone ID of the current connection.
     @Published private(set) var currentPhoneID: String?
-    /// Wrong pairing codes typed for each phone.
+    /// Failed pairings with each phone.
     @Published private(set) var limiters: [String: PairingRateLimiter] = [:]
     private var active: [Int: ActiveStream] = [:]
     private var reconnectTask: Task<Void, Never>?
+    /// The pairing connection (never used for anything but pairing) and its state machine.
+    private var pairingConnection: PeerConnection?
+    private var pairingSession: PairingSession?
+    private var pairingToken = 0
     private var terminateObserver: NSObjectProtocol?
 
     /// After this many quick retries, wait for the phone to show up again instead.
@@ -147,36 +160,179 @@ final class SenderModel: ObservableObject {
         return version > protocolVersion ? "Update Screenshare on this Mac." : nil
     }
 
-    /// Seconds until another code may be tried for this phone (0 if now).
+    /// Seconds until this phone may be paired again after failed pairings (0 if now).
     func pairingWait(_ phone: Phone, now: Date = Date()) -> TimeInterval {
         phone.phoneID.flatMap { limiters[$0]?.remaining(now: now) } ?? 0
     }
 
-    /// Pairs with a phone using the code it shows. The code itself never leaves this Mac: it only
-    /// becomes the key for the TLS handshake.
-    func pair(_ phone: Phone, code input: String) {
+    /// Starts pairing with a phone that's open to it. Nothing is trusted on this connection: it
+    /// only carries the key exchange, and both users compare the code it produces.
+    func pair(_ phone: Phone) {
         errorMessage = nil
         guard incompatibility(phone) == nil, let advert = phone.advert else {
             errorMessage = incompatibility(phone)
             return
         }
-        guard let salt = advert.pairingSalt else {
-            errorMessage = "\(phone.name) isn't showing a code. On the phone, tap ••• › Pair a new Mac."
-            return
-        }
-        guard let code = PairingCode.normalize(input) else {
-            errorMessage = "Type the 6 digits shown on \(phone.name)."
+        guard advert.pairable else {
+            errorMessage = "\(phone.name) isn't open to pairing. On the phone, tap ••• › Pair a new Mac."
             return
         }
         let wait = pairingWait(phone)
         guard wait == 0 else {
-            errorMessage = "Too many wrong codes. Try again in \(Int(wait.rounded(.up))) s."
+            errorMessage = "Pairing with \(phone.name) failed too often. Try again in \(Int(wait.rounded(.up))) s."
             return
         }
-        reconnect = nil
-        reconnectTask?.cancel()
-        let key = PairingCrypto.pairingKey(code: code, salt: salt, phoneID: advert.phoneID)
-        open(phone, key: PreSharedKey(key: key, identity: PairingCrypto.pairingIdentity), phoneID: advert.phoneID, pairing: true)
+        guard pairingState == nil else { return }
+        let connection: PeerConnection
+        do {
+            connection = try PeerConnection(endpoint: phone.endpoint,
+                                            key: PreSharedKey(key: PairingCrypto.publicPairingKey, identity: PairingCrypto.pairingIdentity),
+                                            queue: netQueue)
+        } catch {
+            errorMessage = "This Mac can't make a secure connection (\(error))."
+            return
+        }
+        pairingToken += 1
+        let token = pairingToken
+        let phoneID = advert.phoneID
+        let macID = self.macID
+        pairingState = PairingUI(phone: phone.name)
+        connection.onState = { [weak self, weak connection] state in
+            guard let connection else { return }
+            switch state {
+            case .ready:
+                // The transcript is bound to this TLS session, so a relay between two sessions shows different codes.
+                let exporter = connection.exporter()
+                Task { @MainActor in self?.pairingReady(token: token, exporter: exporter, macID: macID, phoneID: phoneID) }
+            case .closed:
+                let tlsFailure = connection.wasReady ? nil : connection.tlsFailure
+                Task { @MainActor in self?.pairingClosed(token: token, tlsFailure: tlsFailure) }
+            case .connecting:
+                break
+            }
+        }
+        connection.onPacket = { [weak self] packet in
+            guard case .control(let message) = packet else { return }
+            Task { @MainActor in self?.pairingReceived(message, token: token) }
+        }
+        pairingConnection = connection
+        connection.start()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(PairingSession.timeout))
+            guard let self, self.pairingToken == token, self.pairingState != nil else { return }
+            self.endPairing(sending: .pairReject, error: "Pairing took too long, so it stopped. Try again.")
+        }
+    }
+
+    /// The user checked the code on both screens and they're the same.
+    func confirmPairing() {
+        guard var session = pairingSession else { return }
+        let out = session.confirm()
+        pairingSession = session
+        pairingStepped(out)
+    }
+
+    /// The codes differ (or the user gave up): stop, and tell the phone.
+    func rejectPairing(mismatch: Bool) {
+        guard var session = pairingSession else {
+            endPairing(sending: nil, error: nil)
+            return
+        }
+        let out = session.reject()
+        pairingSession = session
+        endPairing(sending: out.first, error: mismatch
+                   ? "Pairing stopped because the codes didn't match. Someone nearby may be pretending to be your phone. "
+                     + "Pair again only with the phone in your hand." : nil)
+    }
+
+    private func pairingReady(token: Int, exporter: Data?, macID: String, phoneID: String) {
+        guard token == pairingToken, pairingState != nil else { return }
+        guard let exporter else {
+            endPairing(sending: nil, error: "Couldn't set up a secure connection to the phone.")
+            return
+        }
+        let session = PairingSession(macID: macID, macName: Self.macName, phoneID: phoneID, channelBinding: exporter)
+        pairingSession = session
+        if let start = session.startMessage, let connection = pairingConnection {
+            netQueue.async { connection.send(.control(start)) }
+        }
+    }
+
+    private func pairingReceived(_ message: ControlMessage, token: Int) {
+        guard token == pairingToken, var session = pairingSession else { return }
+        let out = session.receive(message)
+        pairingSession = session
+        pairingStepped(out)
+    }
+
+    /// After every step: send what the session says, and show where it is.
+    private func pairingStepped(_ out: [ControlMessage]) {
+        guard let session = pairingSession, let ui = pairingState else { return }
+        switch session.phase {
+        case .awaitingKey, .awaitingStart, .awaitingReveal:
+            send(out)
+        case .comparing(let sas, let confirmedHere):
+            send(out)
+            pairingState = PairingUI(phone: ui.phone, sas: sas, confirmedHere: confirmedHere)
+        case .paired(let phone):
+            // Both users confirmed and both tags checked out: only now is anything stored.
+            store.save(phone)
+            pairedPhones = store.peers()
+            limiters[phone.id] = nil
+            endPairing(sending: out.first, error: nil, failed: false)
+            // Connect for real with the new long-term key once the phone is listening with it.
+            reconnect = Reconnect(phone: ui.phone, assignments: [:])
+            scheduleReconnect()
+        case .failed(let failure):
+            endPairing(sending: out.first, error: Self.describe(failure, phone: ui.phone))
+        }
+    }
+
+    private func send(_ messages: [ControlMessage]) {
+        guard let connection = pairingConnection, !messages.isEmpty else { return }
+        netQueue.async { for m in messages { connection.send(.control(m)) } }
+    }
+
+    private static func describe(_ failure: PairingSession.Failure, phone: String) -> String {
+        switch failure {
+        case .rejectedByPeer:
+            return "Pairing stopped on \(phone). If the phone said the codes didn't match, someone nearby may be "
+                + "pretending to be one of your devices."
+        case .rejectedHere:
+            return "Pairing stopped."
+        case .badConfirmation, .badCommitment, .badKey, .wrongPeer, .unexpectedMessage:
+            return "Pairing stopped: \(phone) answered in a way a real phone wouldn't. Someone nearby may be "
+                + "pretending to be your phone."
+        }
+    }
+
+    private func pairingClosed(token: Int, tlsFailure: OSStatus?) {
+        guard token == pairingToken, let ui = pairingState else { return }
+        if pairingSession == nil, tlsFailure != nil {
+            endPairing(sending: nil, error: "\(ui.phone) isn't open to pairing any more. On the phone, tap ••• › Pair a new Mac.")
+        } else {
+            endPairing(sending: nil, error: "\(ui.phone) closed the connection, so pairing stopped.")
+        }
+    }
+
+    /// Ends the pairing attempt: send a last message if there is one, close, and count a failure.
+    private func endPairing(sending last: ControlMessage?, error: String?, failed: Bool = true) {
+        if failed, let id = phones.first(where: { $0.name == pairingState?.phone })?.phoneID {
+            limiters[id, default: PairingRateLimiter()].recordFailure()
+        }
+        if let connection = pairingConnection {
+            netQueue.async {
+                if let last { connection.sendAndClose(.control(last)) } else { connection.close() }
+            }
+        }
+        pairingConnection = nil
+        pairingSession = nil
+        pairingState = nil
+        pairingToken += 1
+        if let error {
+            errorMessage = error
+            if failed { NSSound.beep() }
+        }
     }
 
     /// Removes the phone's key here. It has to pair again with a new code.
@@ -199,6 +355,7 @@ final class SenderModel: ObservableObject {
             errorMessage = problem
             return
         }
+        guard pairingState == nil else { return }
         guard pairedPhone(phone) != nil else {
             errorMessage = "Pair with \(phone.name) first."
             return
@@ -213,6 +370,7 @@ final class SenderModel: ObservableObject {
 
     /// The user is done: close the link and forget about reconnecting.
     func disconnect() {
+        if pairingState != nil { rejectPairing(mismatch: false) }
         reconnect = nil
         reconnectTask?.cancel()
         closeCurrent(notify: true)
@@ -221,14 +379,18 @@ final class SenderModel: ObservableObject {
     /// Connects to a paired phone with its long-term key.
     private func open(_ phone: Phone) {
         guard let paired = pairedPhone(phone) else { return }
-        open(phone, key: PreSharedKey(key: paired.key, identity: macID), phoneID: paired.id, pairing: false)
-    }
-
-    private func open(_ phone: Phone, key: PreSharedKey, phoneID: String, pairing: Bool) {
+        let key = PreSharedKey(key: paired.key, identity: macID)
         closeCurrent(notify: true)
+        let connection: PeerConnection
+        do {
+            connection = try PeerConnection(endpoint: phone.endpoint, key: key, queue: netQueue)
+        } catch {
+            errorMessage = "This Mac can't make a secure connection (\(error))."
+            return
+        }
+        let phoneID = paired.id
         let token = link.begin(peer: phone.name)
-        let connection = PeerConnection(endpoint: phone.endpoint, key: key, queue: netQueue)
-        gate = SenderGate(phoneID: phoneID, isPairing: pairing)
+        gate = SenderGate(phoneID: phoneID)
         currentPhoneID = phoneID
         let auth = (macID: macID, macName: Self.macName)
         // Every callback carries its connection's token, so a late close or packet from an
@@ -239,7 +401,7 @@ final class SenderModel: ObservableObject {
                 // First message: prove which key this Mac holds, bound to this connection.
                 guard let exporter = connection.exporter() else { connection.close(); return }
                 let proof = PairingCrypto.proof(key: key.key, exporter: exporter, macID: auth.macID)
-                connection.send(.control(.auth(Auth(macID: auth.macID, macName: auth.macName, pairing: pairing, proof: proof))))
+                connection.send(.control(.auth(Auth(macID: auth.macID, macName: auth.macName, proof: proof))))
             }
             let failure = connection.failure
             let tlsFailure = connection.wasReady ? nil : connection.tlsFailure
@@ -272,16 +434,11 @@ final class SenderModel: ObservableObject {
         guard link.isCurrent(token), let peer = link.peer else { return }
         if state == .ready { gate?.tlsReady() }
         guard state == .closed else { return }
-        if let tlsFailure, let gate {
+        if let tlsFailure, gate != nil {
             // The keys didn't match, so retrying won't help.
             reconnect = nil
-            if gate.isPairing {
-                limiters[gate.phoneID, default: PairingRateLimiter()].recordFailure()
-                errorMessage = "Wrong code. Check the code on \(peer) and try again."
-            } else {
-                errorMessage = "\(peer) didn't accept this Mac (TLS \(tlsFailure)). If you forgot this Mac on the phone, "
-                    + "forget the phone here and pair again."
-            }
+            errorMessage = "\(peer) didn't accept this Mac (TLS \(tlsFailure)). If you forgot this Mac on the phone, "
+                + "forget the phone here and pair again."
         } else if link.deviceName != nil {
             // It was working: remember the windows and reconnect when the phone comes back.
             reconnect = Reconnect(phone: peer, assignments: assignments)
@@ -340,7 +497,7 @@ final class SenderModel: ObservableObject {
     }
 
     private func handle(_ packet: Packet, token: Int) {
-        guard link.isCurrent(token), case .control(let message) = packet, var gate else { return }
+        guard link.isCurrent(token), case .control(let message) = packet, var gate = self.gate else { return }
         // Packets only arrive after the TLS handshake, even if this overtook the `.ready` hop.
         gate.tlsReady()
         // Nothing from an unauthenticated connection is acted on: no input, no streams.
@@ -349,11 +506,6 @@ final class SenderModel: ObservableObject {
         switch verdict {
         case .accept:
             break
-        case .store(let phone):
-            store.save(phone)
-            pairedPhones = store.peers()
-            limiters[phone.id] = nil
-            return
         case .close:
             errorMessage = "\(link.peer ?? "The phone") sent something unexpected, so this Mac disconnected."
             disconnect()
@@ -406,7 +558,7 @@ final class SenderModel: ObservableObject {
             stream.injector.handle(event.kind, window: control, pane: pane, crop: stream.streamer.crop)
         case .requestKeyframe(let paneID):
             active[paneID]?.streamer.requestKeyframe()
-        case .streamStarted, .streamStopped, .auth, .paired:
+        case .streamStarted, .streamStopped, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject:
             break
         }
     }
