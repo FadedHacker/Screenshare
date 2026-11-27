@@ -19,6 +19,14 @@ Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  t
 
 - **Discovery:** the phone advertises `_screenshare._tcp` over Bonjour, and the Mac lists phones
   it finds. Peer-to-peer is on, so it also works when the two aren't on the same Wi-Fi.
+- **Pairing and encryption:** the first time, the phone shows a 6-digit code and you type it on the
+  Mac. The code never goes over the network: both sides turn it (with a random salt the phone
+  advertises) into a one-time TLS pre-shared key, and the phone then gives the Mac its own random
+  key. Both keep it in the Keychain, so later connects are automatic. Every connection is TLS
+  (ECDHE-PSK, ChaCha20-Poly1305); the Mac injects no input and streams no window until the phone
+  has proved its key, and the phone ignores any connection that hasn't. Three wrong codes throw the
+  code away and lock pairing for 30 s, doubling each time. Forget a pairing on either side
+  (phone: ••• › Paired Macs; Mac: Forget This Phone). The handshake is documented in `Framing.swift`.
 - **Layout:** `PaneLayout` decides how to divide the phone's screen. A display whose short side is
   at least 600 points and that is close to square counts as unfolded, and is split across its
   long side. Folding, unfolding or rotating sends a new layout, and the Mac restarts each stream
@@ -66,14 +74,17 @@ open Screenshare.xcodeproj
 2. Run **iOSReceiver** on your phone, and allow local network access when asked.
 3. Run **MacSender**. It lives in the menu bar (phone icon). Allow **Screen Recording** and
    **Accessibility** from its menu, then quit and reopen it so macOS applies them.
-4. Pick your phone, then choose a window for each side.
+4. Click **Pair…** next to your phone and type the code it shows. After that, **Connect** is enough.
+   To pair another Mac later, tap ••• › **Pair a new Mac** on the phone.
+5. Choose a window for each side.
 
 Run the shared package's tests with `swift test --package-path Shared`.
 
 ## Status
 
 Both apps build unsigned and the shared tests pass; it hasn't been run on a device yet. The wire
-format is `protocolVersion` 3, and the Mac refuses a phone on a different version.
+format is `protocolVersion` 4 (TLS and pairing), and the Mac refuses a phone on a different version, so
+build both apps from the same commit.
 
 - **Reconnects on its own.** If the phone drops off (locked, out of range), the Mac remembers which
   window was on which pane and reconnects when the phone shows up again. Disconnect forgets it.
@@ -82,6 +93,13 @@ format is `protocolVersion` 3, and the Mac refuses a phone on a different versio
 
 Known gaps and next steps:
 
+- **Pairing isn't a PAKE.** TLS-PSK is the strongest code-based pairing Network.framework offers
+  (it has no SPAKE2/SRP). Someone only listening learns nothing, and someone guessing against the
+  phone gets 3 tries per code. But a device that actively pretends to be your phone at the moment
+  you type the code could test all million codes against the Mac's handshake. Pick the phone whose
+  name you expect; a PAKE would close this if one becomes available.
+- **One Mac at a time.** While one paired Mac is connected, another paired Mac can't take over the
+  phone; disconnect the first one.
 - **Zooming is local.** Zooming in on the phone enlarges the existing pixels. Next: ask the Mac to
   capture just the zoomed region at full resolution.
 - **Shared cursor.** Touch input moves the Mac's real cursor.
