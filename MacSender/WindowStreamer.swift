@@ -4,12 +4,17 @@ import ScreenCaptureKit
 import ScreenshareKit
 
 /// Captures one window at a pane's exact pixel size and feeds it to an encoder.
-final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
+/// All mutable state lives on `queue` (the capture queue); `start`, `stop`, `updateCrop` and
+/// `crop` may be called from any thread. A `stop()` that comes while `start()` is still waiting
+/// for ScreenCaptureKit wins: the capture is torn down as soon as it has started.
+final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let pane: PaneInfo
     let window: SCWindow
     let fps: Int
     /// Part of the window to capture, in window points (fill mode); nil captures all of it.
-    private(set) var crop: CGRect?
+    var crop: CGRect? { queue.sync { _crop } }
+    private var _crop: CGRect?
+    private var lifecycle = StreamLifecycle()
 
     /// Called on the capture queue.
     var onPacket: ((Packet) -> Void)?
@@ -34,20 +39,25 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         self.window = window
         self.pane = pane
         self.fps = min(fps, pane.maxFPS)
-        self.crop = crop
+        self._crop = crop
     }
 
     func start() async throws {
+        guard queue.sync(execute: { lifecycle.beginStart() }) else { return }
         guard let encoder = VideoEncoder(paneID: pane.id, width: pane.pixelWidth, height: pane.pixelHeight, fps: fps) else {
             throw NSError(domain: "Screenshare", code: 1, userInfo: [NSLocalizedDescriptionKey: "No hardware video encoder available"])
         }
+        // VideoToolbox calls back on its own thread; hop to `queue`, where the state lives.
         encoder.onOutput = { [weak self] format, frame in
             guard let self else { return }
-            if let format { self.onPacket?(.videoFormat(format)) }
-            self.onPacket?(.videoFrame(frame))
+            self.queue.async {
+                guard !self.lifecycle.isStopped else { return }
+                if let format { self.onPacket?(.videoFormat(format)) }
+                self.onPacket?(.videoFrame(frame))
+            }
         }
-        self.encoder = encoder
 
+        let config = SCStreamConfiguration()
         config.width = pane.pixelWidth
         config.height = pane.pixelHeight
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
@@ -60,33 +70,63 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         config.showsCursor = true
         config.queueDepth = 5
         config.backgroundColor = .black
-        if let crop { config.sourceRect = crop }
+        if let crop = queue.sync(execute: { _crop }) { config.sourceRect = crop }
 
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        try await stream.startCapture()
-        self.stream = stream
-        startRefineTimer()
+        // Publish the stream before starting it, so a stop() during startCapture() can reach it.
+        let stillWanted = queue.sync { () -> Bool in
+            guard !lifecycle.isStopped else { return false }
+            self.config = config
+            self.encoder = encoder
+            self.stream = stream
+            return true
+        }
+        guard stillWanted else { return }
+        do {
+            try await stream.startCapture()
+        } catch {
+            // A stop() during startCapture() can make it fail; that's not an error worth showing.
+            if queue.sync(execute: { lifecycle.isStopped }) { return }
+            throw error
+        }
+        let running = queue.sync { () -> Bool in
+            guard lifecycle.finishStart() else { return false }
+            startRefineTimer()
+            return true
+        }
+        // stop() ran while the capture was starting: it has started now, so stop it here.
+        if !running { try? await stream.stopCapture() }
     }
 
     func stop() {
-        refineTimer?.cancel()
-        refineTimer = nil
-        let stream = self.stream
-        self.stream = nil
+        let stream = queue.sync { () -> SCStream? in
+            lifecycle.stop()
+            refineTimer?.cancel()
+            refineTimer = nil
+            encoder = nil
+            lastBuffer = nil
+            onPacket = nil
+            let stream = self.stream
+            self.stream = nil
+            return stream
+        }
         Task { try? await stream?.stopCapture() }
     }
 
     /// The window changed size: capture a new part of it.
     func updateCrop(_ crop: CGRect?) {
-        self.crop = crop
-        config.sourceRect = crop ?? .null
-        stream?.updateConfiguration(config) { _ in }
+        queue.async {
+            self._crop = crop
+            self.config.sourceRect = crop ?? .null
+            self.stream?.updateConfiguration(self.config) { _ in }
+        }
     }
 
     func requestKeyframe() {
         queue.async {
+            guard !self.lifecycle.isStopped else { return }
             self.wantKeyframe = true
             // Static windows produce no new frames, so re-send the last one.
             if let buffer = self.lastBuffer { self.encode(buffer) }
@@ -96,7 +136,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: - SCStreamOutput
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid, isComplete(sampleBuffer),
+        guard !lifecycle.isStopped, type == .screen, sampleBuffer.isValid, isComplete(sampleBuffer),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lastBuffer = pixelBuffer
         lastFrameAt = Date()
@@ -105,12 +145,15 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        onStop?(error)
+        queue.async {
+            if !self.lifecycle.isStopped { self.onStop?(error) }
+        }
     }
 
     // MARK: - Private
 
     private func encode(_ buffer: CVPixelBuffer) {
+        guard !lifecycle.isStopped else { return }
         if isCongested() && !wantKeyframe { return }
         let key = wantKeyframe
         wantKeyframe = false
