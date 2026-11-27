@@ -61,8 +61,8 @@ xcodegen                      # creates Screenshare.xcodeproj
 open Screenshare.xcodeproj
 ```
 
-1. In each target's **Signing & Capabilities**, choose your team, and change the bundle IDs from
-   `com.example.screenshare.*` to your own.
+1. In each target's **Signing & Capabilities**, choose your team (the bundle IDs are
+   `com.gagemcgilvra.screenshare.ios` / `.mac`).
 2. Run **iOSReceiver** on your phone, and allow local network access when asked.
 3. Run **MacSender**. It lives in the menu bar (phone icon). Allow **Screen Recording** and
    **Accessibility** from its menu, then quit and reopen it so macOS applies them.
@@ -72,7 +72,13 @@ Run the shared package's tests with `swift test --package-path Shared`.
 
 ## Status
 
-This is a first version. It hasn't been compiled or run yet, so expect a round of build fixes in Xcode.
+Both apps build unsigned and the shared tests pass; it hasn't been run on a device yet. The wire
+format is `protocolVersion` 3, and the Mac refuses a phone on a different version.
+
+- **Reconnects on its own.** If the phone drops off (locked, out of range), the Mac remembers which
+  window was on which pane and reconnects when the phone shows up again. Disconnect forgets it.
+- **Phone name.** iOS only reports "iPhone", so the phone adds a short code (e.g. "iPhone 7KQ2");
+  rename it from the ••• menu.
 
 Known gaps and next steps:
 
