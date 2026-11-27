@@ -381,9 +381,44 @@ final class PairingWindowTests: XCTestCase {
         window.open(now: t0)
         window.sessionFailed(now: t0)
         window.sessionFailed(now: t0)
-        window.paired()
-        XCTAssertEqual(window.state, .closed)
+        window.paired(macID: "m", now: t0)
         XCTAssertEqual(window.limiter.failures, 0)
+        XCTAssertTrue(window.isOpen, "stays pairable until the new Mac's first login")
+        XCTAssertEqual(window.awaitingFirstLogin, "m")
+        XCTAssertFalse(window.macAuthenticated("other", wanted: false), "another Mac logging in confirms nothing")
+        XCTAssertTrue(window.isOpen)
+        XCTAssertTrue(window.macAuthenticated("m", wanted: false))
+        XCTAssertEqual(window.state, .closed)
+        XCTAssertNil(window.awaitingFirstLogin)
+    }
+
+    func testMacThatMissedTheLastTagCanPairAgain() {
+        // The phone saved the Mac, but the Mac never got the phone's tag and saved nothing.
+        var window = PairingWindow()
+        window.open(now: t0)
+        window.paired(macID: "m", now: t0.addingTimeInterval(10))
+        // It never logs in; it pairs again a bit later, which works because pairing is still open.
+        XCTAssertFalse(window.tick(now: t0.addingTimeInterval(60), wanted: false))
+        XCTAssertTrue(window.isOpen)
+        window.paired(macID: "m", now: t0.addingTimeInterval(60))
+        XCTAssertTrue(window.macAuthenticated("m", wanted: false))
+        XCTAssertFalse(window.isOpen)
+    }
+
+    func testPairingClosesWhenTheNewMacNeverLogsIn() {
+        var window = PairingWindow()
+        window.paired(macID: "m", now: t0)
+        XCTAssertTrue(window.tick(now: t0.addingTimeInterval(PairingWindow.lifetime), wanted: false))
+        XCTAssertEqual(window.state, .closed)
+        XCTAssertNil(window.awaitingFirstLogin)
+    }
+
+    func testLoginKeepsPairingOpenWhileTheUserWantsIt() {
+        var window = PairingWindow()
+        window.paired(macID: "m", now: t0)
+        XCTAssertFalse(window.macAuthenticated("m", wanted: true))
+        XCTAssertTrue(window.isOpen)
+        XCTAssertNil(window.awaitingFirstLogin)
     }
 
     func testCloseWhenNotWanted() {
@@ -392,6 +427,130 @@ final class PairingWindowTests: XCTestCase {
         XCTAssertTrue(window.close())
         XCTAssertFalse(window.tick(now: t0, wanted: false))
         XCTAssertEqual(window.state, .closed)
+    }
+}
+
+final class MacPairingLedgerTests: XCTestCase {
+    let t0 = Date(timeIntervalSince1970: 1000)
+    let phone = "0123456789abcdef0123456789abcdef"
+
+    func testProvisionalUntilTheFirstAuthenticatedConnect() {
+        var ledger = MacPairingLedger()
+        ledger.attemptEnded(phoneID: phone, .failed, now: t0)
+        ledger.attemptEnded(phoneID: phone, .paired, now: t0)
+        XCTAssertTrue(ledger.isProvisional(phone))
+        XCTAssertEqual(ledger.limiter(for: phone).failures, 0, "pairing resets the count")
+        XCTAssertEqual(ledger.authenticated(phoneID: phone), .confirmed)
+        XCTAssertFalse(ledger.isProvisional(phone))
+        XCTAssertEqual(ledger.authenticated(phoneID: phone), .unchanged)
+        XCTAssertEqual(ledger.handshakeRefused(phoneID: phone), .unchanged,
+                       "a confirmed pairing is never deleted automatically")
+    }
+
+    func testProvisionalKeyIsDroppedWhenThePhoneRefusesIt() {
+        // The Mac saved the phone, but the phone never got the Mac's tag and saved nothing.
+        var ledger = MacPairingLedger()
+        ledger.attemptEnded(phoneID: phone, .paired, now: t0)
+        XCTAssertEqual(ledger.handshakeRefused(phoneID: phone), .dropKey)
+        XCTAssertFalse(ledger.isProvisional(phone))
+        XCTAssertEqual(ledger.handshakeRefused(phoneID: phone), .unchanged)
+    }
+
+    func testForgetClearsEverything() {
+        var ledger = MacPairingLedger()
+        ledger.attemptEnded(phoneID: phone, .paired, now: t0)
+        ledger.attemptEnded(phoneID: "other", .failed, now: t0)
+        ledger.forget(phoneID: phone)
+        ledger.forget(phoneID: "other")
+        XCTAssertEqual(ledger, MacPairingLedger())
+    }
+
+    func testFailuresAreCountedPerPhoneID() {
+        var ledger = MacPairingLedger()
+        for _ in 0..<3 { ledger.attemptEnded(phoneID: phone, .failed, now: t0) }
+        XCTAssertEqual(ledger.remaining(for: phone, now: t0), 30)
+        XCTAssertEqual(ledger.remaining(for: "another phone with the same name", now: t0), 0)
+        ledger.attemptEnded(phoneID: "b", .failed, now: t0)
+        XCTAssertEqual(ledger.limiter(for: "b").failures, 1)
+    }
+
+    func testAttemptsThatNeverReachedThePhoneDontCount() {
+        var ledger = MacPairingLedger()
+        for _ in 0..<10 { ledger.attemptEnded(phoneID: phone, .unreached, now: t0) }
+        XCTAssertEqual(ledger.remaining(for: phone, now: t0), 0)
+        XCTAssertEqual(ledger.limiter(for: phone).failures, 0)
+        XCTAssertEqual(ledger, MacPairingLedger())
+    }
+}
+
+final class LockoutPersistenceTests: XCTestCase {
+    let t0 = Date(timeIntervalSince1970: 1000)
+    var defaults: UserDefaults!
+    var suite: String!
+
+    override func setUp() {
+        suite = "screenshare-tests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testLimiterRoundTrip() throws {
+        var limiter = PairingRateLimiter()
+        for _ in 0..<3 { limiter.recordFailure(now: t0) }
+        limiter.recordFailure(now: t0.addingTimeInterval(40))
+        let decoded = try JSONDecoder().decode(PairingRateLimiter.self, from: JSONEncoder().encode(limiter))
+        XCTAssertEqual(decoded, limiter)
+    }
+
+    func testPhoneLockoutSurvivesARelaunch() {
+        var window = PairingWindow()
+        window.open(now: t0)
+        for _ in 0..<3 { window.sessionFailed(now: t0) }
+        LockoutPersistence.save(window.limiter, to: defaults)
+
+        // Relaunch: a new window from what was saved is still locked out, and stays so if reopened.
+        var relaunched = PairingWindow(limiter: LockoutPersistence.loadLimiter(from: defaults, now: t0.addingTimeInterval(5)))
+        relaunched.tick(now: t0.addingTimeInterval(5), wanted: true)
+        XCTAssertEqual(relaunched.state, .lockedOut(until: t0.addingTimeInterval(30)))
+        XCTAssertFalse(relaunched.isOpen)
+        XCTAssertTrue(relaunched.tick(now: t0.addingTimeInterval(30), wanted: true))
+        XCTAssertTrue(relaunched.isOpen)
+        // The doubling continues where it left off.
+        for _ in 0..<3 { relaunched.sessionFailed(now: t0.addingTimeInterval(30)) }
+        XCTAssertEqual(relaunched.limiter.remaining(now: t0.addingTimeInterval(30)), 60)
+    }
+
+    func testMacLedgerSurvivesARelaunch() {
+        var ledger = MacPairingLedger()
+        for _ in 0..<3 { ledger.attemptEnded(phoneID: "a", .failed, now: t0) }
+        ledger.attemptEnded(phoneID: "b", .paired, now: t0)
+        LockoutPersistence.save(ledger, to: defaults)
+
+        var relaunched = LockoutPersistence.loadLedger(from: defaults, now: t0.addingTimeInterval(1))
+        XCTAssertEqual(relaunched, ledger)
+        XCTAssertEqual(relaunched.remaining(for: "a", now: t0.addingTimeInterval(1)), 29)
+        XCTAssertEqual(relaunched.handshakeRefused(phoneID: "b"), .dropKey, "still provisional after a relaunch")
+    }
+
+    func testLoadClampsALockoutFromTheFuture() {
+        var limiter = PairingRateLimiter(maximumLockout: 3600)
+        for _ in 0..<3 { limiter.recordFailure(now: t0.addingTimeInterval(1_000_000)) } // clock was far ahead
+        LockoutPersistence.save(limiter, to: defaults)
+        var ledger = MacPairingLedger()
+        for _ in 0..<3 { ledger.attemptEnded(phoneID: "a", .failed, now: t0.addingTimeInterval(1_000_000)) }
+        LockoutPersistence.save(ledger, to: defaults)
+
+        XCTAssertEqual(LockoutPersistence.loadLimiter(from: defaults, now: t0).remaining(now: t0), 3600)
+        XCTAssertEqual(LockoutPersistence.loadLedger(from: defaults, now: t0).remaining(for: "a", now: t0), 3600)
+    }
+
+    func testNothingSavedOrGarbageLoadsAFreshState() {
+        XCTAssertEqual(LockoutPersistence.loadLimiter(from: defaults), PairingRateLimiter())
+        defaults.set(Data("nope".utf8), forKey: LockoutPersistence.macLedgerKey)
+        XCTAssertEqual(LockoutPersistence.loadLedger(from: defaults), MacPairingLedger())
     }
 }
 
@@ -423,7 +582,7 @@ final class GateTests: XCTestCase {
     // MARK: Mac side
 
     func testMacRefusesEverythingBeforeTLS() {
-        let gate = SenderGate(phoneID: "p")
+        var gate = SenderGate(phoneID: "p")
         XCTAssertEqual(gate.receive(input), .close)
         XCTAssertEqual(gate.receive(hello), .close)
     }
@@ -434,8 +593,24 @@ final class GateTests: XCTestCase {
         XCTAssertTrue(gate.isAuthenticated)
         XCTAssertEqual(gate.receive(hello), .accept)
         XCTAssertEqual(gate.receive(input), .accept)
+        XCTAssertEqual(gate.receive(hello), .close, "one hello per connection")
         XCTAssertEqual(gate.receive(.pairReject), .close)
         XCTAssertEqual(gate.receive(.pairConfirm(tag: Data())), .close)
+    }
+
+    func testMacActsOnNothingBeforeTheHelloThatConfirmsTheKey() {
+        // A just-paired (provisional) key: TLS worked, but the phone hasn't said hello yet.
+        for message in [input, .layout(posture: .single, panes: []), .requestKeyframe(paneID: 0)] {
+            var gate = SenderGate(phoneID: "p")
+            gate.tlsReady()
+            XCTAssertEqual(gate.receive(message), .close)
+        }
+        var gate = SenderGate(phoneID: "p")
+        gate.tlsReady()
+        XCTAssertEqual(gate.receive(hello), .accept)
+        gate.tlsReady()
+        XCTAssertEqual(gate.phase, .established, "a late .ready doesn't undo the hello")
+        XCTAssertEqual(gate.receive(input), .accept)
     }
 
     // MARK: Phone side

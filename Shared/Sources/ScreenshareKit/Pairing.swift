@@ -363,8 +363,9 @@ public struct PairingSession {
 // MARK: - Rate limits
 
 /// Limits failed pairings: a few tries, then a lockout that doubles each time (30 s, 1 min,
-/// 2 min, … up to an hour). Only a successful pairing resets it.
-public struct PairingRateLimiter: Equatable, Sendable {
+/// 2 min, … up to an hour). Only a successful pairing resets it. It's `Codable` so the apps can
+/// keep it across relaunches (see `LockoutPersistence`).
+public struct PairingRateLimiter: Codable, Equatable, Sendable {
     public let attempts: Int
     public let initialLockout: TimeInterval
     public let maximumLockout: TimeInterval
@@ -403,6 +404,17 @@ public struct PairingRateLimiter: Equatable, Sendable {
         lockouts = 0
         lockedUntil = nil
     }
+
+    /// For a limiter loaded from storage: a lockout ends at most `maximumLockout` from now, so a
+    /// clock that was set forward (or a tampered file) can't lock pairing out for good.
+    public func clamped(now: Date = Date()) -> PairingRateLimiter {
+        var copy = self
+        if let until = lockedUntil {
+            let latest = now.addingTimeInterval(maximumLockout)
+            copy.lockedUntil = until > latest ? latest : until
+        }
+        return copy
+    }
 }
 
 /// The phone's side of pairing: whether it's open to a new Mac, and the lockout after failed
@@ -418,6 +430,9 @@ public struct PairingWindow: Equatable, Sendable {
 
     public private(set) var state: State = .closed
     public private(set) var limiter: PairingRateLimiter
+    /// A Mac that has just paired but hasn't logged in with its new key yet. Pairing stays open
+    /// until it does, so if it missed the last message and didn't save the key it can simply pair again.
+    public private(set) var awaitingFirstLogin: String?
 
     public init(limiter: PairingRateLimiter = PairingRateLimiter()) {
         self.limiter = limiter
@@ -460,10 +475,25 @@ public struct PairingWindow: Equatable, Sendable {
         return true
     }
 
-    /// A Mac paired: pairing closes, and the failure count starts over.
-    public mutating func paired() {
-        state = .closed
+    /// A Mac paired: the failure count starts over, and pairing stays open (for `lifetime`) until
+    /// that Mac's first authenticated login (`macAuthenticated`). The two sides can't save the
+    /// pairing atomically; this lets a Mac that didn't save it pair again without the user
+    /// having to reopen pairing here.
+    public mutating func paired(macID: String, now: Date = Date()) {
         limiter.reset()
+        awaitingFirstLogin = macID
+        state = .open(until: now.addingTimeInterval(Self.lifetime))
+    }
+
+    /// A paired Mac proved its key. If it's the one that just paired, the pairing is confirmed on
+    /// both sides and pairing closes (unless the user still wants it open). Returns true if the state changed.
+    @discardableResult
+    public mutating func macAuthenticated(_ macID: String, wanted: Bool) -> Bool {
+        guard awaitingFirstLogin == macID else { return false }
+        awaitingFirstLogin = nil
+        guard !wanted, isOpen else { return false }
+        state = .closed
+        return true
     }
 
     /// Closes an expired window and ends a finished lockout; if `wanted`, opens again.
@@ -475,7 +505,10 @@ public struct PairingWindow: Equatable, Sendable {
         case .closed:
             break
         case .open(let until), .lockedOut(let until):
-            if now >= until { state = .closed }
+            if now >= until {
+                state = .closed
+                awaitingFirstLogin = nil
+            }
         }
         if wanted, state == .closed { open(now: now) }
         return state != old
@@ -566,10 +599,14 @@ public final class MemoryPairingStore: PairingStore {
 
 /// The Mac's view of a connection to a paired phone. TLS-PSK with the long-term key proves the
 /// phone holds it, so nothing is accepted before the handshake, and only the session after it.
+/// The phone's `hello` has to come first: it's sent only after the phone verified this Mac's
+/// `auth`, so it's what confirms a just-paired (provisional) key, and nothing (no layout, input or
+/// stream) is acted on before it.
 /// (Pairing connections don't use this: everything on them goes to `PairingSession`.)
 public struct SenderGate: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
-        case handshaking, authenticated
+        /// `authenticated`: TLS finished with the long-term key. `established`: the phone's `hello` came.
+        case handshaking, authenticated, established
     }
 
     public enum Verdict: Equatable, Sendable {
@@ -586,17 +623,26 @@ public struct SenderGate: Equatable, Sendable {
         self.phoneID = phoneID
     }
 
-    public var isAuthenticated: Bool { phase == .authenticated }
+    public var isAuthenticated: Bool { phase != .handshaking }
 
     /// The TLS handshake finished.
     public mutating func tlsReady() {
-        phase = .authenticated
+        if phase == .handshaking { phase = .authenticated }
     }
 
-    public func receive(_ message: ControlMessage) -> Verdict {
-        guard phase == .authenticated else { return .close }
+    public mutating func receive(_ message: ControlMessage) -> Verdict {
+        switch (phase, message) {
+        case (.handshaking, _): return .close
+        case (.authenticated, .hello):
+            phase = .established
+            return .accept
+        case (.authenticated, _): return .close
+        case (.established, .hello): return .close
+        case (.established, _): break
+        }
         switch message {
-        case .hello, .layout, .input, .requestKeyframe: return .accept
+        case .layout, .input, .requestKeyframe: return .accept
+        case .hello: return .close
         case .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject, .streamStarted, .streamStopped: return .close
         }
     }
