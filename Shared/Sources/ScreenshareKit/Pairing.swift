@@ -247,7 +247,7 @@ public struct PairingWindow: Equatable, Sendable {
 
 /// What the phone puts in its Bonjour TXT record: its ID, the wire version, and the salt of the
 /// current pairing code while it's open to pairing (never the code).
-public struct PhoneAdvert: Equatable, Sendable {
+public struct PhoneAdvert: Hashable, Sendable {
     public var phoneID: String
     public var protocolVersion: Int
     public var pairingSalt: Data?
