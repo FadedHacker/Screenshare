@@ -116,19 +116,26 @@ struct SenderMenu: View {
         HStack {
             Image(systemName: paired != nil ? "iphone" : "iphone.slash")
             // Names are only labels (anyone can advertise any name): the "Paired" badge and the ID
-            // suffix tell same-name phones apart, and are never truncated.
-            Text(item.row.name).lineLimit(1).truncationMode(.middle)
-            if let suffix = item.row.idSuffix {
-                Text("· \(suffix)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                    .fixedSize().layoutPriority(1)
-                    .accessibilityLabel("ID \(suffix.map(String.init).joined(separator: " "))")
+            // suffix tell same-name phones apart, and are never truncated. The name is already
+            // through `DeviceNaming.clean` (no controls, bidi, line breaks or "·") and is isolated so
+            // it can't reorder what follows. VoiceOver gets the name as the label and the state
+            // ("not paired, ID 3 f a 2" / "paired") as a separate value, never one string.
+            HStack {
+                Text(DeviceNaming.isolated(item.row.name)).lineLimit(1).truncationMode(.middle)
+                if let suffix = item.row.idSuffix {
+                    Text(verbatim: "\(DeviceNaming.separator) \(suffix)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .fixedSize().layoutPriority(1)
+                }
+                if item.row.isPaired {
+                    Text("Paired").font(.caption2.bold()).foregroundStyle(.green)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .overlay(Capsule().stroke(.green.opacity(0.6)))
+                        .fixedSize().layoutPriority(1)
+                }
             }
-            if item.row.isPaired {
-                Text("Paired").font(.caption2.bold()).foregroundStyle(.green)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .overlay(Capsule().stroke(.green.opacity(0.6)))
-                    .fixedSize().layoutPriority(1)
-            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: item.row.accessibilityName))
+            .accessibilityValue(Text(verbatim: item.row.accessibilityValue))
             Spacer()
             if isPairingThis {
                 Text("Pairing…").foregroundStyle(.secondary)
@@ -144,7 +151,7 @@ struct SenderMenu: View {
             } else if phone.advert?.pairable == true {
                 Button("Pair…") { model.pair(phone) }
                     .disabled(model.isConnecting || model.pairingState != nil)
-                    .accessibilityHint("Shows a code to compare with the one on \(item.row.label).")
+                    .accessibilityHint("Shows a code to compare with the one on this phone.")
             } else {
                 Text("Not paired").font(.caption).foregroundStyle(.secondary)
             }
@@ -168,7 +175,9 @@ struct SenderMenu: View {
     private func pairingPanel(_ pairing: SenderModel.PairingUI) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let sas = pairing.sas {
-                Text("Does \(pairing.phone) show this code?").font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: "Does \(pairing.phone) show this code?").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(verbatim: "Does \(pairing.accessibilityName) show this code?"))
+                    .accessibilityValue(Text(verbatim: pairing.accessibilityID))
                 Text(PairingCode.display(sas))
                     .font(.system(size: 30, weight: .semibold, design: .monospaced))
                     .accessibilityLabel("Pairing code \(PairingCode.spoken(sas))")
@@ -194,7 +203,9 @@ struct SenderMenu: View {
             } else {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Connecting to \(pairing.phone)…").font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: "Connecting to \(pairing.phone)…").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel(Text(verbatim: "Connecting to \(pairing.accessibilityName)…"))
+                        .accessibilityValue(Text(verbatim: pairing.accessibilityID))
                     Spacer()
                     Button("Cancel") { model.rejectPairing(mismatch: false) }
                         .accessibilityLabel("Cancel pairing")
@@ -209,7 +220,7 @@ struct SenderMenu: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "iphone.radiowaves.left.and.right").foregroundStyle(.green)
-                Text(name).bold()
+                Text(verbatim: name).bold() // cleaned and isolated hello / saved name
                 Text(postureLabel).foregroundStyle(.secondary)
                 Spacer()
                 Button("Disconnect") { model.disconnect() }

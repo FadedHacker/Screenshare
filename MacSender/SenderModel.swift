@@ -58,8 +58,12 @@ final class SenderModel: ObservableObject {
     @Published private(set) var pairingState: PairingUI?
 
     struct PairingUI: Equatable {
-        /// The phone's row label ("Name · 3fa2"), for display only.
+        /// The phone's row label ("⁨Name⁩ · 3fa2", name isolated), for visible text only.
         let phone: String
+        /// For VoiceOver: the isolated name alone, and the ID suffix as a separate value
+        /// ("ID 3 f a 2"), so a name can't pass for the suffix.
+        var accessibilityName: String = ""
+        var accessibilityID: String = ""
         /// The phone's ID from its advert: failures are counted by this, never by the name.
         let phoneID: String
         var sas: String?
@@ -70,9 +74,9 @@ final class SenderModel: ObservableObject {
     /// The phone ID being connected to (`link.peer` is always a paired phone ID, never a name).
     var connectingID: String? { link.isConnecting ? link.peer : nil }
 
-    /// The saved name of a paired phone, for messages.
+    /// The saved name of a paired phone, cleaned and isolated (`DeviceNaming.display`), for messages.
     func savedName(_ phoneID: String) -> String {
-        pairedPhones.first { $0.id == phoneID }?.name ?? "The phone"
+        DeviceNaming.display(pairedPhones.first { $0.id == phoneID }?.name, fallback: "The phone")
     }
     var isConnecting: Bool { link.isConnecting }
 
@@ -235,7 +239,11 @@ final class SenderModel: ObservableObject {
         let token = pairingToken
         let phoneID = advert.phoneID
         let macID = self.macID
-        pairingState = PairingUI(phone: label, phoneID: phoneID)
+        let row = phoneListing.rows.first { $0.id == phone.id }?.row
+        pairingState = PairingUI(phone: label,
+                                 accessibilityName: row?.accessibilityName ?? DeviceNaming.display(phone.name, fallback: NearbyList.unnamed),
+                                 accessibilityID: row?.idSuffix.map { "ID \(DeviceNaming.spoken($0))" } ?? "",
+                                 phoneID: phoneID)
         connection.onState = { [weak self, weak connection] state in
             guard let connection else { return }
             switch state {
@@ -312,7 +320,10 @@ final class SenderModel: ObservableObject {
             send(out)
         case .comparing(let sas, let confirmedHere):
             send(out)
-            pairingState = PairingUI(phone: ui.phone, phoneID: ui.phoneID, sas: sas, confirmedHere: confirmedHere)
+            var next = ui
+            next.sas = sas
+            next.confirmedHere = confirmedHere
+            pairingState = next
         case .paired(let phone):
             // Both users confirmed and both tags checked out: only now is anything stored. It's
             // provisional until the first connect with the new key (see MacPairingLedger).
@@ -536,9 +547,10 @@ final class SenderModel: ObservableObject {
         return (listing.rows.map { PhoneRow(phone: phones[$0.index], row: $0) }, listing.hiddenCount)
     }
 
-    /// The phone's label in the menu ("Name · 3fa2", or the saved name if paired).
+    /// The phone's label in the menu ("⁨Name⁩ · 3fa2", or the saved name if paired), cleaned and
+    /// isolated, for visible text.
     func label(for phone: Phone) -> String {
-        phoneListing.rows.first { $0.id == phone.id }?.row.label ?? phone.name
+        phoneListing.rows.first { $0.id == phone.id }?.row.label ?? DeviceNaming.display(phone.name, fallback: NearbyList.unnamed)
     }
 
     /// The phone an automatic reconnect goes to: only the saved paired phone ID, never a name.
@@ -597,8 +609,9 @@ final class SenderModel: ObservableObject {
         }
         switch message {
         case .hello(let hello):
-            // Shown cleaned (one line, Bonjour length), falling back to the saved name.
-            let helloName = DeviceNaming.clean(hello.deviceName) ?? currentPhoneID.map(savedName) ?? "The phone"
+            // Shown cleaned and isolated (`DeviceNaming`), falling back to the saved name.
+            let helloName = DeviceNaming.clean(hello.deviceName).map(DeviceNaming.isolated)
+                ?? currentPhoneID.map(savedName) ?? "The phone"
             switch ProtocolCompatibility.check(peer: hello.protocolVersion) {
             case .compatible:
                 break

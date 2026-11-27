@@ -78,7 +78,7 @@ struct ContentView: View {
         } message: {
             Text("This is the name your Mac shows in its list of phones.")
         }
-        .alert("Forget \(forgetting?.name ?? "this Mac")?", isPresented: Binding(get: { forgetting != nil },
+        .alert("Forget \(DeviceNaming.display(forgetting?.name, fallback: "this Mac"))?", isPresented: Binding(get: { forgetting != nil },
                                                                               set: { if !$0 { forgetting = nil } })) {
             Button("Forget", role: .destructive) {
                 if let mac = forgetting { model.forget(mac) }
@@ -122,8 +122,8 @@ struct ContentView: View {
             Text(model.isConnected
                  ? "Use the Screenshare menu on your Mac's menu bar."
                  : model.pairedMacs.isEmpty
-                 ? "Open Screenshare on your Mac and pair with “\(model.deviceName)”."
-                 : "Open Screenshare on your Mac and connect to “\(model.deviceName)”.")
+                 ? "Open Screenshare on your Mac and pair with “\(DeviceNaming.isolated(model.deviceName))”."
+                 : "Open Screenshare on your Mac and connect to “\(DeviceNaming.isolated(model.deviceName))”.")
                 .font(.callout)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -166,6 +166,7 @@ struct ContentView: View {
             if !model.pairedMacs.isEmpty {
                 Menu {
                     // Two Macs with the same name get an ID suffix, so the right one is forgotten.
+                    // Labels are cleaned and isolated (`DeviceNaming.labels`).
                     let labels = DeviceNaming.labels(model.pairedMacs.map { (id: $0.id, name: $0.name) })
                     ForEach(Array(zip(model.pairedMacs, labels)), id: \.0.id) { mac, label in
                         Button(role: .destructive) {
@@ -233,7 +234,7 @@ private struct PairingCard: View {
                 switch model.pairing.state {
                 case .open:
                     Text("Ready to pair").font(.headline)
-                    Text("In Screenshare on your Mac, click Pair… next to “\(model.deviceName) · \(model.phoneID.prefix(NearbyList.minimumSuffixLength))…”. Both screens will show a code to compare.")
+                    Text("In Screenshare on your Mac, click Pair… next to “\(DeviceNaming.isolated(model.deviceName)) \(String(DeviceNaming.separator)) \(model.phoneID.prefix(NearbyList.minimumSuffixLength))…”. Both screens will show a code to compare.")
                         .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     // The Mac shows the start of this ID after the name, so a phone nearby with the
                     // same name can't be mistaken for this one.

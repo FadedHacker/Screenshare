@@ -117,6 +117,13 @@ Known gaps and next steps:
   count, and adverts with a malformed ID are dropped), or use up the Mac's pairing tries, and a fake Mac can use up the phone's (both
   then pause pairing for a while). Neither gets in. Packets before login are capped at 64 KB, and
   the phone drops connections that don't log in within 10 s.
+- **A fake can copy a phone's whole advert.** Bonjour names and IDs aren't authenticated, so a
+  device can advertise your phone's exact name *and* ID. One ID shows as one row, so the name, the
+  ID suffix and even the "Paired" badge aren't proof of which device you're talking to. That's a
+  nuisance only (DoS): connecting needs the paired key, and pairing stops unless the codes on both
+  screens match, so the code comparison is what keeps a fake out. Names shown anywhere are cleaned
+  first (no control, bidi, zero-width or line-break characters, no "·", at most 40 characters) and
+  isolated, so a name can't reorder or imitate the ID suffix after it.
 - **One Mac at a time.** While one paired Mac is connected, another paired Mac can't take over the
   phone; disconnect the first one.
 - **Zooming is local.** Zooming in on the phone enlarges the existing pixels. Next: ask the Mac to

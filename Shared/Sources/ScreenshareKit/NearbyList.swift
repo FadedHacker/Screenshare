@@ -36,14 +36,31 @@ public enum NearbyList {
         public var index: Int
         /// The row's stable identity (`NearbyList.key`).
         public var key: String
-        /// The saved name for a paired device, otherwise the advertised name.
+        /// The saved name for a paired device, otherwise the advertised name, always through
+        /// `DeviceNaming.clean` (so no controls, bidi, line breaks or `·`). Not isolated: put it in
+        /// its own `Text`, or use `label` inside other text.
         public var name: String
         public var isPaired: Bool
         /// The start of the device ID, shown after the name (e.g. "3fa2"); nil when not needed.
         public var idSuffix: String?
 
-        /// "Gage's iPhone · 3fa2", or just the name.
-        public var label: String { idSuffix.map { "\(name) · \($0)" } ?? name }
+        /// "⁨Gage's iPhone⁩ · 3fa2" (the name isolated, so it can't reorder the suffix), or just
+        /// the isolated name. For visible text only; VoiceOver uses `accessibilityName` and
+        /// `accessibilityValue`, which keep the name and the state apart.
+        public var label: String {
+            let name = DeviceNaming.isolated(name)
+            return idSuffix.map { "\(name) \(DeviceNaming.separator) \($0)" } ?? name
+        }
+
+        /// VoiceOver label: the name alone.
+        public var accessibilityName: String { DeviceNaming.isolated(name) }
+
+        /// VoiceOver value, separate from the name: "paired", "not paired, ID 3 f a 2", or
+        /// "paired, ID 3 f a 2". A name containing "Paired" or "· aaaa" is still only the label.
+        public var accessibilityValue: String {
+            let state = isPaired ? "paired" : "not paired"
+            return idSuffix.map { "\(state), ID \(DeviceNaming.spoken($0))" } ?? state
+        }
     }
 
     public struct Listing: Equatable, Sendable {
@@ -58,6 +75,8 @@ public enum NearbyList {
     public static let defaultLimit = 5
     /// Shortest ID suffix shown.
     public static let minimumSuffixLength = 4
+    /// Shown for a phone whose name is empty once cleaned.
+    public static let unnamed = "Unnamed phone"
 
     /// A row's identity: the advertised device ID, or (for an advert-less, protocol ≤ 3 row that
     /// can't be paired or connected to anyway) its name. Valid IDs are 32 hex digits, so the two
@@ -96,7 +115,9 @@ public enum NearbyList {
         let all = unique(candidates, paired: paired)
 
         func savedName(_ i: Int) -> String? { candidates[i].advertisedID.flatMap { paired[$0] } }
-        func displayName(_ i: Int) -> String { savedName(i) ?? candidates[i].name }
+        // Every name shown goes through the one sanitizer (adverts are attacker-controlled; saved
+        // names may predate it).
+        func displayName(_ i: Int) -> String { DeviceNaming.clean(savedName(i) ?? candidates[i].name) ?? unnamed }
         let byNameOrder: (Int, Int) -> Bool = { a, b in
             (displayName(a), candidates[a].key) < (displayName(b), candidates[b].key)
         }
@@ -113,14 +134,16 @@ public enum NearbyList {
         let shown = Array(rest.prefix(max(0, limit)))
         let visible = pairedRows + pinnedRows + shown
 
-        // A paired row needs a suffix only if another paired row's name looks the same; every
-        // other row with an ID always gets one (it has no badge, and its name may be a look-alike).
+        // A paired row needs a suffix only if another paired row's name looks the same, or its name
+        // could pass for the badge ("… Paired"); every other row with an ID always gets one (it has
+        // no badge, and its name may be a look-alike).
         var pairedNameCount: [String: Int] = [:]
         for i in pairedRows { pairedNameCount[DeviceNaming.lookAlikeKey(displayName(i)), default: 0] += 1 }
         let suffixed = visible.filter { i in
             guard candidates[i].advertisedID != nil else { return false }
             guard savedName(i) != nil else { return true }
             return pairedNameCount[DeviceNaming.lookAlikeKey(displayName(i)), default: 0] > 1
+                || DeviceNaming.imitatesBadge(displayName(i))
         }
         let length = DeviceNaming.distinctPrefixLength(suffixed.compactMap { candidates[$0].advertisedID },
                                                        minimum: minimumSuffixLength)

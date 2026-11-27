@@ -10,6 +10,8 @@ final class NearbyListTests: XCTestCase {
         NearbyList.Candidate(name: name, advertisedID: id, firstSeen: t0.addingTimeInterval(seconds))
     }
 
+    private func iso(_ s: String) -> String { "\u{2068}" + s + "\u{2069}" }
+
     private func names(_ list: NearbyList.Listing, _ cs: [NearbyList.Candidate]) -> [String] {
         list.visible.map { cs[$0].name }
     }
@@ -76,10 +78,10 @@ final class NearbyListTests: XCTestCase {
         let (paired, other) = (list.rows[0], list.rows[1])
         XCTAssertTrue(paired.isPaired)
         XCTAssertEqual(paired.key, real)
-        XCTAssertEqual(paired.label, "Gage's iPhone")
+        XCTAssertEqual(paired.label, iso("Gage's iPhone"))
         XCTAssertFalse(other.isPaired)
         XCTAssertEqual(other.key, fake)
-        XCTAssertEqual(other.label, "Gage's iPhone · " + fake.prefix(4))
+        XCTAssertEqual(other.label, iso("Gage's iPhone") + " · " + fake.prefix(4))
     }
 
     func testSameNameFakeCannotHideUnpairedPhone() {
@@ -89,7 +91,7 @@ final class NearbyListTests: XCTestCase {
             let cs = order.map { base[$0] }
             let list = NearbyList.build(cs, paired: [:])
             XCTAssertEqual(list.visible.count, 2)
-            XCTAssertEqual(Set(list.rows.map(\.label)), ["Gage's iPhone · 3fa2", "Gage's iPhone · 77c0"])
+            XCTAssertEqual(Set(list.rows.map(\.label)), [iso("Gage's iPhone") + " · 3fa2", iso("Gage's iPhone") + " · 77c0"])
             XCTAssertTrue(list.rows.allSatisfy { !$0.isPaired })
         }
     }
@@ -154,9 +156,10 @@ final class NearbyListTests: XCTestCase {
         XCTAssertNotEqual(DeviceNaming.lookAlikeKey("Gage's iPad"), DeviceNaming.lookAlikeKey("Gage's iPhone"))
         let labels = DeviceNaming.labels([(id: id(0x1234), name: "Mac"), (id: id(0x5678), name: "mac "),
                                           (id: id(9), name: "Studio")])
-        XCTAssertEqual(labels[2], "Studio")
-        XCTAssertTrue(labels[0].hasPrefix("Mac · "))
-        XCTAssertNotEqual(labels[0].dropFirst(6), labels[1].dropFirst(7))
+        XCTAssertEqual(labels[2], iso("Studio"))
+        XCTAssertTrue(labels[0].hasPrefix(iso("Mac") + " · "))
+        XCTAssertTrue(labels[1].hasPrefix(iso("mac") + " · "))
+        XCTAssertNotEqual(labels[0].components(separatedBy: " · ")[1], labels[1].components(separatedBy: " · ")[1])
         XCTAssertEqual(DeviceNaming.groupedID("3fa281c0"), "3fa2 81c0")
         XCTAssertEqual(DeviceNaming.distinctPrefixLength(["abcd1", "abcd2"]), 5)
         XCTAssertEqual(DeviceNaming.distinctPrefixLength([]), 4)

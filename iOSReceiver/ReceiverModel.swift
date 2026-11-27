@@ -225,7 +225,8 @@ final class ReceiverModel: ObservableObject {
     /// After every step: send what the session says, and show where it is.
     private func pairingStepped(_ out: [ControlMessage]) {
         guard let session = pairingSession, let peer = pairingPeer else { return }
-        let name = session.peerName ?? "your Mac"
+        // Cleaned and isolated (`DeviceNaming`), so the Mac's name can't reorder or break the text around it.
+        let name = DeviceNaming.display(session.peerName, fallback: "your Mac")
         switch session.phase {
         case .awaitingStart, .awaitingKey, .awaitingReveal:
             sendPairing(out, on: peer)
@@ -376,7 +377,7 @@ final class ReceiverModel: ObservableObject {
         if pairingPeer === peer {
             if state == .closed {
                 if pairingSession != nil {
-                    endPairing(sending: nil, alert: "\(pairingSession?.peerName ?? "Your Mac") closed the connection, so pairing stopped.")
+                    endPairing(sending: nil, alert: "\(DeviceNaming.display(pairingSession?.peerName, fallback: "Your Mac")) closed the connection, so pairing stopped.")
                 } else {
                     pairingPeer = nil
                 }
