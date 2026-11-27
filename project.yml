@@ -20,7 +20,11 @@ targets:
   MacSender:
     type: application
     platform: macOS
-    sources: [MacSender]
+    sources:
+      - path: MacSender
+        excludes: [PrivacyInfo.xcprivacy]
+      - path: MacSender/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: ScreenshareKit
     settings:
@@ -42,7 +46,11 @@ targets:
   iOSReceiver:
     type: application
     platform: iOS
-    sources: [iOSReceiver]
+    sources:
+      - path: iOSReceiver
+        excludes: [PrivacyInfo.xcprivacy]
+      - path: iOSReceiver/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: ScreenshareKit
     settings:
@@ -73,3 +81,5 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Screenshare lets your Mac find this phone so it can show your windows here.
         NSBonjourServices: [_screenshare._tcp]
+        # Export compliance: the app uses no encryption today (see "Pre-launch" in the studio's build notes).
+        ITSAppUsesNonExemptEncryption: false
