@@ -94,9 +94,11 @@ final class VideoEncoder {
         }
 
         let length = CMBlockBufferGetDataLength(block)
+        guard length > 0 else { return }
         var data = Data(count: length)
         let copied = data.withUnsafeMutableBytes { raw -> OSStatus in
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
+            guard let base = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+            return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: base)
         }
         guard copied == noErr else { return }
 

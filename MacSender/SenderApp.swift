@@ -42,7 +42,11 @@ struct SenderMenu: View {
             Divider()
             HStack {
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
+                Button("Quit") {
+                    // Put shared windows back to their own size first.
+                    model.disconnect()
+                    NSApp.terminate(nil)
+                }
             }
         }
         .padding(16)
@@ -75,13 +79,34 @@ struct SenderMenu: View {
                 Text("Open Screenshare on your phone. It shows up here when it's on the same Wi-Fi or nearby.")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            if let name = model.reconnect?.phone, model.connectingName == nil {
+                HStack {
+                    Text("Reconnects to \(name) when it's back.").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Forget") { model.disconnect() }.font(.caption)
+                }
+            }
             ForEach(model.phones) { phone in
                 HStack {
                     Image(systemName: "iphone")
                     Text(phone.name)
                     Spacer()
-                    Button(model.isConnecting ? "Connecting…" : "Connect") { model.connect(phone) }
-                        .disabled(model.isConnecting)
+                    if model.connectingName == phone.name {
+                        ProgressView().controlSize(.small)
+                        Text("Connecting…").foregroundStyle(.secondary)
+                        Button("Cancel") { model.cancelConnect() }
+                    } else {
+                        Button("Connect") { model.connect(phone) }
+                            .disabled(model.isConnecting)
+                    }
+                }
+            }
+            // A phone that vanished from the list while connecting can still be cancelled.
+            if let name = model.connectingName, !model.phones.contains(where: { $0.name == name }) {
+                HStack {
+                    Text("Connecting to \(name)…").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel") { model.cancelConnect() }
                 }
             }
         }
