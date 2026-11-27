@@ -41,8 +41,10 @@ import Foundation
 //     on a pairing connection is ever trusted: no input, no streams, no `hello`.
 // Any unexpected, repeated or bad message, a wrong commitment or tag, Doesn't match on either side,
 // or 60 s passing ends the session (one attempt per session; send `pairReject`, close). Both sides
-// count failed sessions: 3, then a lockout of 30 s, doubling up to 1 h. The phone runs one pairing
-// session at a time.
+// count failed sessions: 3, then a lockout of 30 s, doubling up to 1 h (the phone for all Macs; the
+// Mac per phone ID, plus 6 across all phone IDs, since the ID is only an unauthenticated advert).
+// The phone runs one pairing session at a time. The advert's `id` must be 32 lowercase hex digits.
+// Until a peer is authenticated, a packet longer than 64 KB closes the connection.
 //
 // Every later connect:
 //  1. The Mac connects with PSK (longTermKey, macID). The key has full entropy, so TLS-PSK is fine here.
@@ -69,6 +71,10 @@ public enum FramingError: Error, Equatable {
 }
 
 public let maxPacketSize = 32 << 20
+/// The largest packet a peer may send before it's authenticated (and the Mac's limit for
+/// everything the phone sends, which is only ever control messages). Keeps a stranger from making
+/// either side buffer 32 MB per connection.
+public let maxUnauthenticatedPacketSize = 64 << 10
 
 public enum PacketCoder {
     public static func encode(_ packet: Packet) throws -> Data {
@@ -138,8 +144,12 @@ public enum PacketCoder {
 /// Splits a byte stream back into packets. Feed it whatever the socket delivers.
 public struct PacketReader {
     private var buffer = Data()
+    /// Longer packets throw `tooLarge` as soon as their length is read. At most `maxPacketSize`.
+    public var limit: Int
 
-    public init() {}
+    public init(limit: Int = maxPacketSize) {
+        self.limit = min(limit, maxPacketSize)
+    }
 
     public mutating func append(_ data: Data) throws -> [Packet] {
         buffer.append(data)
@@ -147,7 +157,7 @@ public struct PacketReader {
         while buffer.count >= 4 {
             let start = buffer.startIndex
             let length = Int(buffer[start]) << 24 | Int(buffer[start + 1]) << 16 | Int(buffer[start + 2]) << 8 | Int(buffer[start + 3])
-            guard length <= maxPacketSize else { throw FramingError.tooLarge(length) }
+            guard length <= min(limit, maxPacketSize) else { throw FramingError.tooLarge(length) }
             guard buffer.count >= 4 + length else { break }
             let body = buffer.subdata(in: (start + 4)..<(start + 4 + length))
             buffer.removeSubrange(start..<(start + 4 + length))

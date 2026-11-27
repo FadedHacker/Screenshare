@@ -32,7 +32,9 @@ Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  t
   once the phone logs in with the new key (and deletes it if the phone refuses it), and the phone
   stays open to pairing until that Mac's first login, so you just click **Pair…** again. Three failed
   pairings lock pairing for 30 s, doubling each time, and the lockout survives relaunching either
-  app (the Mac counts it per phone ID; attempts that never reach the phone don't count). Forget a pairing on either side (phone: ••• ›
+  app (the Mac counts it per phone ID, and also pauses all pairing for 30 s, doubling, after 6
+  failures with any phones, so a fake that keeps changing its ID gains nothing; attempts that never
+  reach the phone don't count). Forget a pairing on either side (phone: ••• ›
   Paired Macs; Mac: Forget This Phone). The handshake is documented in `Framing.swift`.
 - **Layout:** `PaneLayout` decides how to divide the phone's screen. A display whose short side is
   at least 600 points and that is close to square counts as unfolded, and is split across its
@@ -110,6 +112,10 @@ Known gaps and next steps:
   refused (that's how a pairing the phone never saved gets cleaned up). A device pretending to be
   the phone during that first connect could make the Mac delete it, so you'd pair again. It can't
   get in, though.
+- **Someone on your network can be a nuisance.** A fake phone can fill the Mac's phone list with
+  look-alike names or use up the Mac's pairing tries, and a fake Mac can use up the phone's (both
+  then pause pairing for a while). Neither gets in. Packets before login are capped at 64 KB, and
+  the phone drops connections that don't log in within 10 s.
 - **One Mac at a time.** While one paired Mac is connected, another paired Mac can't take over the
   phone; disconnect the first one.
 - **Zooming is local.** Zooming in on the phone enlarges the existing pixels. Next: ask the Mac to

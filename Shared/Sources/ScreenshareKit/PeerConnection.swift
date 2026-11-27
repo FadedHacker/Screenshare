@@ -26,7 +26,8 @@ public final class PeerConnection: @unchecked Sendable {
     public var onState: ((State) -> Void)?
 
     private let connection: NWConnection
-    private var reader = PacketReader()
+    /// Until `isAuthenticated`, only small packets are accepted (`maxUnauthenticatedPacketSize`).
+    private var reader = PacketReader(limit: maxUnauthenticatedPacketSize)
     private var bytesInFlight = 0
     private var closed = false
     /// Bumped on every viability change, so a stale "not viable" timer does nothing.
@@ -227,6 +228,7 @@ public final class PeerConnection: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let data, !data.isEmpty {
+                self.reader.limit = self.isAuthenticated ? maxPacketSize : maxUnauthenticatedPacketSize
                 do {
                     for packet in try self.reader.append(data) { self.onPacket?(packet) }
                 } catch {

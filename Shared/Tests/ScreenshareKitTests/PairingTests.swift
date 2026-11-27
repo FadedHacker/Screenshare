@@ -40,6 +40,9 @@ final class PairingCryptoTests: XCTestCase {
         XCTAssertEqual(id.count, 32)
         XCTAssertTrue(PairingCrypto.isValidID(id))
         XCTAssertFalse(PairingCrypto.isValidID("short"))
+        XCTAssertFalse(PairingCrypto.isValidID(id.uppercased()), "one spelling per ID")
+        XCTAssertFalse(PairingCrypto.isValidID("+f" + id.dropFirst(2)))
+        XCTAssertFalse(PairingCrypto.isValidID(id + "00"))
         XCTAssertNotEqual(id, PairingCrypto.newID())
         XCTAssertEqual(Hex.decode(Hex.encode(Data([0, 1, 0xab, 0xff]))), Data([0, 1, 0xab, 0xff]))
         XCTAssertNil(Hex.decode("abc"))
@@ -462,7 +465,9 @@ final class MacPairingLedgerTests: XCTestCase {
         ledger.attemptEnded(phoneID: "other", .failed, now: t0)
         ledger.forget(phoneID: phone)
         ledger.forget(phoneID: "other")
-        XCTAssertEqual(ledger, MacPairingLedger())
+        XCTAssertTrue(ledger.limiters.isEmpty)
+        XCTAssertTrue(ledger.provisional.isEmpty)
+        XCTAssertEqual(ledger.global.failures, 1, "forgetting a phone doesn't forgive the Mac-wide count")
     }
 
     func testFailuresAreCountedPerPhoneID() {
@@ -479,7 +484,126 @@ final class MacPairingLedgerTests: XCTestCase {
         for _ in 0..<10 { ledger.attemptEnded(phoneID: phone, .unreached, now: t0) }
         XCTAssertEqual(ledger.remaining(for: phone, now: t0), 0)
         XCTAssertEqual(ledger.limiter(for: phone).failures, 0)
-        XCTAssertEqual(ledger, MacPairingLedger())
+        XCTAssertEqual(ledger, MacPairingLedger(), "not counted per ID or globally")
+    }
+
+    // MARK: R4-1: global limit and bounded storage
+
+    func id(_ n: Int) -> String { String(format: "%032x", n) }
+
+    func testRotatingPhoneIDsHitsTheGlobalLimit() {
+        var ledger = MacPairingLedger()
+        for n in 0..<5 { ledger.attemptEnded(phoneID: id(n), .failed, now: t0) }
+        XCTAssertEqual(ledger.wait(for: id(99), now: t0).seconds, 0, "5 failures over 5 IDs: not yet")
+        ledger.attemptEnded(phoneID: id(5), .failed, now: t0)
+        for n in 0..<6 { XCTAssertEqual(ledger.remaining(for: id(n), now: t0), 0, "no single ID is locked") }
+        let wait = ledger.wait(for: id(100), now: t0)
+        XCTAssertEqual(wait, MacPairingLedger.Wait(seconds: 30, isGlobal: true), "a brand-new ID still has to wait")
+        XCTAssertEqual(ledger.wait(for: nil, now: t0).seconds, 30)
+        // The next round doubles, like the per-ID limiter.
+        let t1 = t0.addingTimeInterval(30)
+        XCTAssertEqual(ledger.wait(for: id(100), now: t1).seconds, 0)
+        for n in 10..<16 { ledger.attemptEnded(phoneID: id(n), .failed, now: t1) }
+        XCTAssertEqual(ledger.wait(for: id(200), now: t1).seconds, 60)
+    }
+
+    func testWaitIsTheLongerOfPerIDAndGlobal() {
+        var ledger = MacPairingLedger()
+        for _ in 0..<3 { ledger.attemptEnded(phoneID: phone, .failed, now: t0) }
+        XCTAssertEqual(ledger.wait(for: phone, now: t0), MacPairingLedger.Wait(seconds: 30, isGlobal: false))
+        XCTAssertEqual(ledger.wait(for: id(1), now: t0).seconds, 0, "another phone can still be paired")
+        for _ in 0..<3 { ledger.attemptEnded(phoneID: id(1), .failed, now: t0.addingTimeInterval(10)) }
+        XCTAssertEqual(ledger.wait(for: phone, now: t0.addingTimeInterval(10)), MacPairingLedger.Wait(seconds: 30, isGlobal: true))
+    }
+
+    func testUnreachedDoesntCountGloballyAndPairingResetsIt() {
+        var ledger = MacPairingLedger()
+        for n in 0..<20 { ledger.attemptEnded(phoneID: id(n), .unreached, now: t0) }
+        XCTAssertEqual(ledger.global.failures, 0)
+        for n in 0..<5 { ledger.attemptEnded(phoneID: id(n), .failed, now: t0) }
+        ledger.attemptEnded(phoneID: phone, .paired, now: t0)
+        XCTAssertEqual(ledger.global, PairingRateLimiter(attempts: MacPairingLedger.globalAttempts))
+        ledger.attemptEnded(phoneID: id(9), .failed, now: t0)
+        XCTAssertEqual(ledger.wait(for: id(9), now: t0).seconds, 0, "the count started over")
+    }
+
+    func testRealPhonePairsAfterTheGlobalLockoutEnds() {
+        var ledger = MacPairingLedger()
+        for n in 0..<6 { ledger.attemptEnded(phoneID: id(n), .failed, now: t0) }
+        XCTAssertGreaterThan(ledger.wait(for: phone, now: t0).seconds, 0, "the real phone waits too")
+        let later = t0.addingTimeInterval(30)
+        XCTAssertEqual(ledger.wait(for: phone, now: later).seconds, 0)
+        ledger.attemptEnded(phoneID: phone, .paired, now: later)
+        XCTAssertTrue(ledger.isProvisional(phone))
+        XCTAssertEqual(ledger.authenticated(phoneID: phone), .confirmed)
+        XCTAssertEqual(ledger.wait(for: phone, now: later).seconds, 0)
+    }
+
+    func testExpiredEntriesArePruned() {
+        var ledger = MacPairingLedger()
+        for _ in 0..<3 { ledger.attemptEnded(phoneID: phone, .failed, now: t0) }
+        ledger.attemptEnded(phoneID: id(1), .failed, now: t0)
+        // Over an hour later, neither is locked and neither failed recently: both go.
+        ledger.attemptEnded(phoneID: id(2), .failed, now: t0.addingTimeInterval(3601))
+        XCTAssertEqual(Set(ledger.limiters.keys), [id(2)])
+        // A recent partial count is kept.
+        ledger.attemptEnded(phoneID: id(3), .failed, now: t0.addingTimeInterval(3602))
+        XCTAssertEqual(Set(ledger.limiters.keys), [id(2), id(3)])
+    }
+
+    func testPerIDListIsCappedOldestFirst() {
+        var ledger = MacPairingLedger()
+        for n in 0..<40 {
+            // Pairing in between keeps the global limiter from locking, so every attempt is recorded.
+            ledger.attemptEnded(phoneID: id(n), .failed, now: t0.addingTimeInterval(Double(n)))
+            if n % 5 == 4 { ledger.attemptEnded(phoneID: phone, .paired, now: t0.addingTimeInterval(Double(n))) }
+        }
+        XCTAssertEqual(ledger.limiters.count, MacPairingLedger.maxTrackedPhones)
+        XCTAssertEqual(Set(ledger.limiters.keys), Set((24..<40).map(id)), "the newest are kept")
+        XCTAssertTrue(ledger.isProvisional(phone), "provisional entries are never pruned")
+    }
+
+    func testEvictingALockedIDNeverEndsItsLockoutEarly() throws {
+        let cap = MacPairingLedger.maxTrackedPhones
+        // Fill the list with locked-out IDs (pairing in between so the global limiter isn't what stops them).
+        var ledger = MacPairingLedger()
+        for n in 0..<cap {
+            for _ in 0..<3 { ledger.attemptEnded(phoneID: id(n), .failed, now: t0.addingTimeInterval(Double(n))) }
+            ledger.attemptEnded(phoneID: phone, .paired, now: t0.addingTimeInterval(Double(n)))
+        }
+        let now = t0.addingTimeInterval(Double(cap))
+        XCTAssertEqual(ledger.limiters.count, cap)
+        // A new ID is the one evicted (it isn't locked), and its failure still counts globally.
+        ledger.attemptEnded(phoneID: id(500), .failed, now: now)
+        XCTAssertEqual(ledger.limiters.count, cap)
+        XCTAssertNil(ledger.limiters[id(500)])
+        XCTAssertGreaterThan(ledger.remaining(for: id(0), now: now), 0, "locked IDs stay")
+        XCTAssertEqual(ledger.global.failures, 1)
+
+        // More locked entries than the cap (only from a saved ledger) evict the lockout that ends
+        // soonest, and that lockout moves onto the whole Mac.
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ledger)) as? [String: Any])
+        var limiters = try XCTUnwrap(json["limiters"] as? [String: Any])
+        limiters[id(999)] = limiters[id(cap - 1)]
+        json["limiters"] = limiters
+        let loaded = try JSONDecoder().decode(MacPairingLedger.self, from: JSONSerialization.data(withJSONObject: json))
+            .clamped(now: now)
+        XCTAssertEqual(loaded.limiters.count, cap)
+        XCTAssertNil(loaded.limiters[id(0)], "the soonest-ending lockout was evicted...")
+        XCTAssertEqual(loaded.wait(for: id(0), now: now), MacPairingLedger.Wait(seconds: 30 - Double(cap), isGlobal: true),
+                       "...and it still runs to its end, for every phone")
+        // A real pairing afterwards doesn't cut a carried lockout short.
+        var paired = loaded
+        paired.attemptEnded(phoneID: phone, .paired, now: now)
+        XCTAssertEqual(paired.wait(for: id(0), now: now).seconds, 30 - Double(cap))
+    }
+
+    func testOlderSavedLedgerWithoutGlobalStillLoads() throws {
+        let old = #"{"limiters":{"a":{"attempts":3,"initialLockout":30,"maximumLockout":3600,"failures":0,"lockouts":1,"lockedUntil":10}},"provisional":["b"]}"#
+        let ledger = try JSONDecoder().decode(MacPairingLedger.self, from: Data(old.utf8))
+        XCTAssertEqual(ledger.global, PairingRateLimiter(attempts: MacPairingLedger.globalAttempts))
+        XCTAssertNotNil(ledger.limiters["a"]?.lockedUntil)
+        XCTAssertTrue(ledger.isProvisional("b"))
     }
 }
 
@@ -545,6 +669,22 @@ final class LockoutPersistenceTests: XCTestCase {
 
         XCTAssertEqual(LockoutPersistence.loadLimiter(from: defaults, now: t0).remaining(now: t0), 3600)
         XCTAssertEqual(LockoutPersistence.loadLedger(from: defaults, now: t0).remaining(for: "a", now: t0), 3600)
+
+        var global = MacPairingLedger()
+        for n in 0..<6 { global.attemptEnded(phoneID: "g\(n)", .failed, now: t0.addingTimeInterval(1_000_000)) }
+        LockoutPersistence.save(global, to: defaults)
+        XCTAssertEqual(LockoutPersistence.loadLedger(from: defaults, now: t0).wait(for: "new", now: t0),
+                       MacPairingLedger.Wait(seconds: 3600, isGlobal: true), "the global lockout is clamped too")
+    }
+
+    func testGlobalLockoutSurvivesARelaunch() {
+        var ledger = MacPairingLedger()
+        for n in 0..<6 { ledger.attemptEnded(phoneID: "fake\(n)", .failed, now: t0) }
+        LockoutPersistence.save(ledger, to: defaults)
+        let relaunched = LockoutPersistence.loadLedger(from: defaults, now: t0.addingTimeInterval(5))
+        XCTAssertEqual(relaunched.wait(for: "fake99", now: t0.addingTimeInterval(5)),
+                       MacPairingLedger.Wait(seconds: 25, isGlobal: true))
+        XCTAssertEqual(relaunched.wait(for: "fake99", now: t0.addingTimeInterval(30)).seconds, 0)
     }
 
     func testNothingSavedOrGarbageLoadsAFreshState() {
@@ -556,19 +696,26 @@ final class LockoutPersistenceTests: XCTestCase {
 
 final class PhoneAdvertTests: XCTestCase {
     func testRoundTrip() {
-        let advert = PhoneAdvert(phoneID: "abc123", pairable: true)
+        let advert = PhoneAdvert(phoneID: PairingCrypto.newID(), pairable: true)
         XCTAssertEqual(advert.txt["pp"], "1")
         XCTAssertEqual(advert.txt["v"], String(protocolVersion))
         XCTAssertEqual(PhoneAdvert(txt: advert.txt), advert)
-        let closed = PhoneAdvert(phoneID: "abc123")
+        let closed = PhoneAdvert(phoneID: advert.phoneID)
         XCTAssertNil(closed.txt["pp"], "not pairable while pairing is closed")
         XCTAssertEqual(PhoneAdvert(txt: closed.txt), closed)
     }
 
     func testRejectsOldRecords() {
         XCTAssertNil(PhoneAdvert(txt: [:]), "protocol 3 phones advertise no ID")
-        XCTAssertEqual(PhoneAdvert(txt: ["id": "x"])?.protocolVersion, 0)
-        XCTAssertEqual(PhoneAdvert(txt: ["id": "x", "ps": "abab", "v": "4"])?.pairable, false, "a protocol 4 phone's salt means nothing")
+        let id = PairingCrypto.newID()
+        XCTAssertEqual(PhoneAdvert(txt: ["id": id])?.protocolVersion, 0)
+        XCTAssertEqual(PhoneAdvert(txt: ["id": id, "ps": "abab", "v": "4"])?.pairable, false, "a protocol 4 phone's salt means nothing")
+    }
+
+    func testRejectsMalformedIDs() {
+        for bad in ["x", "", String(repeating: "a", count: 64), PairingCrypto.newID().uppercased(), String(repeating: "é", count: 32)] {
+            XCTAssertNil(PhoneAdvert(txt: ["id": bad, "v": String(protocolVersion), "pp": "1"]), bad)
+        }
     }
 }
 

@@ -190,7 +190,8 @@ final class KeyCatcherView: UIView, UIKeyInput {
         switch text {
         case "\n": onInput?(.key(.returnKey))
         case "\t": onInput?(.key(.tab))
-        default: onInput?(.text(text))
+        // The Mac keeps at most this much of one event, and drops a phone that sends an oversized packet.
+        default: onInput?(.text(String(text.prefix(InputSanitizer.maxTextLength))))
         }
     }
 

@@ -165,9 +165,10 @@ final class SenderModel: ObservableObject {
         return version > protocolVersion ? "Update Screenshare on this Mac." : nil
     }
 
-    /// Seconds until this phone may be paired again after failed pairings (0 if now).
-    func pairingWait(_ phone: Phone, now: Date = Date()) -> TimeInterval {
-        phone.phoneID.map { ledger.remaining(for: $0, now: now) } ?? 0
+    /// How long until this phone may be paired again after failed pairings (0 s if now): the
+    /// longer of its own lockout and the whole Mac's (see `MacPairingLedger`).
+    func pairingWait(_ phone: Phone, now: Date = Date()) -> MacPairingLedger.Wait {
+        ledger.wait(for: phone.phoneID, now: now)
     }
 
     /// Starts pairing with a phone that's open to it. Nothing is trusted on this connection: it
@@ -183,8 +184,12 @@ final class SenderModel: ObservableObject {
             return
         }
         let wait = pairingWait(phone)
-        guard wait == 0 else {
-            errorMessage = "Pairing with \(phone.name) failed too often. Try again in \(Int(wait.rounded(.up))) s."
+        guard wait.seconds == 0 else {
+            let seconds = Int(wait.seconds.rounded(.up))
+            errorMessage = wait.isGlobal
+                ? "Pairing on this Mac is paused for \(seconds) s because too many pairings failed. "
+                  + "If that wasn't you, someone nearby may be pretending to be a phone."
+                : "Pairing with \(phone.name) failed too often. Try again in \(seconds) s."
             return
         }
         guard pairingState == nil else { return }

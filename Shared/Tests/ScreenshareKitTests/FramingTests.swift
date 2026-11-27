@@ -45,6 +45,19 @@ final class FramingTests: XCTestCase {
         XCTAssertThrowsError(try reader.append(Data([0xff, 0xff, 0xff, 0xff, 1])))
     }
 
+    func testUnauthenticatedLimitRejectsBigPacketsAsSoonAsTheLengthIsRead() throws {
+        var reader = PacketReader(limit: maxUnauthenticatedPacketSize)
+        let big = try PacketCoder.encode(.videoFrame(VideoFrame(paneID: 0, isKeyframe: true, timestampMicros: 0,
+                                                                data: Data(count: maxUnauthenticatedPacketSize))))
+        XCTAssertThrowsError(try reader.append(big.prefix(4)), "the header alone is enough to refuse it")
+        var small = PacketReader(limit: maxUnauthenticatedPacketSize)
+        XCTAssertEqual(try small.append(try PacketCoder.encode(samples[0])), [samples[0]])
+        // Raising the limit (once authenticated) lets video through; it can never pass maxPacketSize.
+        small.limit = maxPacketSize
+        XCTAssertEqual(try small.append(big).count, 1)
+        XCTAssertEqual(PacketReader(limit: .max).limit, maxPacketSize)
+    }
+
     func testRejectsTruncatedBody() {
         var reader = PacketReader()
         // Length 3: type videoFormat, then too few bytes for its header.

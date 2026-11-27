@@ -52,8 +52,11 @@ public enum PairingCrypto {
     /// A stable random ID for this device (not secret): 16 bytes as hex.
     public static func newID() -> String { Hex.encode(randomBytes(16)) }
 
-    /// True for a device ID as `newID` makes them.
-    public static func isValidID(_ id: String) -> Bool { Hex.decode(id)?.count == 16 }
+    /// True for a device ID as `newID` makes them: exactly 32 lowercase hex digits (so one ID can't
+    /// be spelled several ways, e.g. in upper case or with a "+").
+    public static func isValidID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    }
 
     /// Proves the sender holds `key` on this exact connection (`exporter` is the connection's TLS exporter value).
     public static func proof(key: Data, exporter: Data, macID: String) -> Data {
@@ -372,6 +375,9 @@ public struct PairingRateLimiter: Codable, Equatable, Sendable {
     public private(set) var failures = 0
     public private(set) var lockouts = 0
     public private(set) var lockedUntil: Date?
+    /// When the last failure was recorded (nil in limiters saved before this existed). Used to
+    /// evict the oldest entries first when a list of limiters is pruned.
+    public private(set) var lastFailure: Date?
 
     public init(attempts: Int = 3, initialLockout: TimeInterval = 30, maximumLockout: TimeInterval = 3600) {
         self.attempts = attempts
@@ -390,6 +396,7 @@ public struct PairingRateLimiter: Codable, Equatable, Sendable {
     /// Failures during a lockout extend nothing and return true.
     @discardableResult
     public mutating func recordFailure(now: Date = Date()) -> Bool {
+        lastFailure = now
         if isLockedOut(now: now) { return true }
         failures += 1
         guard failures >= attempts else { return false }
@@ -403,6 +410,14 @@ public struct PairingRateLimiter: Codable, Equatable, Sendable {
         failures = 0
         lockouts = 0
         lockedUntil = nil
+        lastFailure = nil
+    }
+
+    /// Locks out until at least `until` (never shortens a lockout, never past `maximumLockout` from now).
+    public mutating func extendLockout(until: Date, now: Date = Date()) {
+        let capped = min(until, now.addingTimeInterval(maximumLockout))
+        guard capped > now, lockedUntil.map({ $0 < capped }) ?? true else { return }
+        lockedUntil = capped
     }
 
     /// For a limiter loaded from storage: a lockout ends at most `maximumLockout` from now, so a
@@ -413,6 +428,7 @@ public struct PairingRateLimiter: Codable, Equatable, Sendable {
             let latest = now.addingTimeInterval(maximumLockout)
             copy.lockedUntil = until > latest ? latest : until
         }
+        if let last = lastFailure, last > now { copy.lastFailure = now }
         return copy
     }
 }
@@ -542,9 +558,10 @@ public struct PhoneAdvert: Hashable, Sendable {
         return txt
     }
 
-    /// Nil for a phone that doesn't advertise an ID (protocol 3 and older).
+    /// Nil for a phone that doesn't advertise a valid ID (protocol 3 and older, or a malformed record).
     public init?(txt: [String: String]) {
-        guard let id = txt["id"], !id.isEmpty, id.count <= 64 else { return nil }
+        // Only IDs as `PairingCrypto.newID` makes them: anything else in the TXT record is a fake.
+        guard let id = txt["id"], PairingCrypto.isValidID(id) else { return nil }
         phoneID = id
         protocolVersion = txt["v"].flatMap { Int($0) } ?? 0
         pairable = txt["pp"] == "1"
