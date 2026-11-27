@@ -27,4 +27,52 @@ public enum DeviceNaming {
         let chars = Array("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
         return String((0..<4).map { _ in chars.randomElement()! })
     }
+    // MARK: - Telling same-name devices apart
+
+    /// What two names are compared by to see if they'd look the same: compatibility-normalized,
+    /// without spaces, control or invisible format characters, and case-, accent- and width-folded.
+    /// (It can't catch every look-alike, e.g. Cyrillic letters, so lists don't rely on it alone.)
+    public static func lookAlikeKey(_ name: String) -> String {
+        let normalized = name.precomposedStringWithCompatibilityMapping
+        let kept = normalized.unicodeScalars.filter { s in
+            !CharacterSet.whitespacesAndNewlines.contains(s) && !CharacterSet.controlCharacters.contains(s)
+                && s.properties.generalCategory != .format
+        }
+        return String(String.UnicodeScalarView(kept))
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+
+    /// The shortest prefix length (at least `minimum`, at most the longest ID) at which these
+    /// distinct IDs all differ.
+    public static func distinctPrefixLength(_ ids: [String], minimum: Int = 4) -> Int {
+        let sorted = Set(ids).sorted()
+        var length = minimum
+        for (a, b) in zip(sorted, sorted.dropFirst()) {
+            let common = zip(a, b).prefix { $0 == $1 }.count
+            length = max(length, common + 1)
+        }
+        return min(length, max(minimum, sorted.map(\.count).max() ?? minimum))
+    }
+
+    /// Labels for a list of devices (e.g. paired Macs): the name, plus " · " and the start of the
+    /// ID for every device whose name looks the same as another one's.
+    public static func labels(_ devices: [(id: String, name: String)], minimum: Int = 4) -> [String] {
+        var count: [String: Int] = [:]
+        for d in devices { count[lookAlikeKey(d.name), default: 0] += 1 }
+        let clashing = devices.filter { count[lookAlikeKey($0.name), default: 0] > 1 }.map(\.id)
+        let length = distinctPrefixLength(clashing, minimum: minimum)
+        return devices.map { d in
+            count[lookAlikeKey(d.name), default: 0] > 1 ? "\(d.name) · \(d.id.prefix(length))" : d.name
+        }
+    }
+
+    /// The ID in groups of 4 (e.g. "3fa2 81c0 …"), for showing on the device itself so the user can
+    /// match it to the suffix the other device shows.
+    public static func groupedID(_ id: String) -> String {
+        stride(from: 0, to: id.count, by: 4).map { start -> String in
+            let from = id.index(id.startIndex, offsetBy: start)
+            let to = id.index(from, offsetBy: 4, limitedBy: id.endIndex) ?? id.endIndex
+            return String(id[from..<to])
+        }.joined(separator: " ")
+    }
 }

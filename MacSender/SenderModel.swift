@@ -12,17 +12,26 @@ struct Phone: Identifiable, Hashable {
     /// The `id` in its TXT record exactly as advertised (nil if there's none), so rows with a
     /// malformed one can be dropped rather than shown as an old-version phone.
     let advertisedID: String?
-    var id: String { name }
+    /// Keyed by the advertised phone ID, never the name: two phones may advertise the same name.
+    var id: String { NearbyList.key(advertisedID: advertisedID, name: name) }
     var phoneID: String? { advert?.phoneID }
+}
+
+/// One row of the menu's phone list: the phone and how it's labelled (see `NearbyList.Row`).
+struct PhoneRow: Identifiable {
+    let phone: Phone
+    let row: NearbyList.Row
+    var id: String { row.key }
 }
 
 
 @MainActor
 final class SenderModel: ObservableObject {
-    /// Every phone in the browse results with a valid (or no) advertised ID, by name. The menu
-    /// shows `phoneListing`, not this.
+    /// Every phone in the browse results with a valid (or no) advertised ID. Several may share a
+    /// name or (fakes) an ID. The menu shows `phoneListing`, not this.
     @Published private(set) var phones: [Phone] = []
-    /// When each name in `phones` first showed up (newest unpaired phones are listed first).
+    /// When each phone key (`Phone.id`, the advertised ID) first showed up (newest unpaired phones
+    /// are listed first).
     private var phoneFirstSeen: [String: Date] = [:]
     /// Which connection is current and how far it got (see `LinkState`).
     @Published private(set) var link = LinkState()
@@ -49,7 +58,7 @@ final class SenderModel: ObservableObject {
     @Published private(set) var pairingState: PairingUI?
 
     struct PairingUI: Equatable {
-        /// The phone's Bonjour name.
+        /// The phone's row label ("Name · 3fa2"), for display only.
         let phone: String
         /// The phone's ID from its advert: failures are counted by this, never by the name.
         let phoneID: String
@@ -58,11 +67,18 @@ final class SenderModel: ObservableObject {
     }
 
     var connectedName: String? { link.deviceName }
-    var connectingName: String? { link.isConnecting ? link.peer : nil }
+    /// The phone ID being connected to (`link.peer` is always a paired phone ID, never a name).
+    var connectingID: String? { link.isConnecting ? link.peer : nil }
+
+    /// The saved name of a paired phone, for messages.
+    func savedName(_ phoneID: String) -> String {
+        pairedPhones.first { $0.id == phoneID }?.name ?? "The phone"
+    }
     var isConnecting: Bool { link.isConnecting }
 
     struct Reconnect {
-        let phone: String
+        /// The paired phone ID to reconnect to. Automatic reconnects only ever go to this ID.
+        let phoneID: String
         let assignments: [Int: CGWindowID]
         var backoff = Backoff(initial: 1, maximum: 15)
         var tries = 0
@@ -187,12 +203,13 @@ final class SenderModel: ObservableObject {
     /// only carries the key exchange, and both users compare the code it produces.
     func pair(_ phone: Phone) {
         errorMessage = nil
+        let label = self.label(for: phone)
         guard incompatibility(phone) == nil, let advert = phone.advert else {
             errorMessage = incompatibility(phone)
             return
         }
         guard advert.pairable else {
-            errorMessage = "\(phone.name) isn't open to pairing. On the phone, tap ••• › Pair a new Mac."
+            errorMessage = "\(label) isn't open to pairing. On the phone, tap ••• › Pair a new Mac."
             return
         }
         let wait = pairingWait(phone)
@@ -201,7 +218,7 @@ final class SenderModel: ObservableObject {
             errorMessage = wait.isGlobal
                 ? "Pairing on this Mac is paused for \(seconds) s because too many pairings failed. "
                   + "If that wasn't you, someone nearby may be pretending to be a phone."
-                : "Pairing with \(phone.name) failed too often. Try again in \(seconds) s."
+                : "Pairing with \(label) failed too often. Try again in \(seconds) s."
             return
         }
         guard pairingState == nil else { return }
@@ -218,7 +235,7 @@ final class SenderModel: ObservableObject {
         let token = pairingToken
         let phoneID = advert.phoneID
         let macID = self.macID
-        pairingState = PairingUI(phone: phone.name, phoneID: phoneID)
+        pairingState = PairingUI(phone: label, phoneID: phoneID)
         connection.onState = { [weak self, weak connection] state in
             guard let connection else { return }
             switch state {
@@ -303,7 +320,7 @@ final class SenderModel: ObservableObject {
             pairedPhones = store.peers()
             endPairing(sending: out.first, error: nil, outcome: .paired)
             // Connect for real with the new long-term key once the phone is listening with it.
-            reconnect = Reconnect(phone: ui.phone, assignments: [:])
+            reconnect = Reconnect(phoneID: ui.phoneID, assignments: [:])
             scheduleReconnect()
         case .failed(let failure):
             endPairing(sending: out.first, error: Self.describe(failure, phone: ui.phone))
@@ -360,8 +377,7 @@ final class SenderModel: ObservableObject {
 
     /// Removes the phone's key here. It has to pair again with a new code.
     func forget(phoneID: String) {
-        let reconnectID = reconnect.flatMap { r in phones.first { $0.name == r.phone }?.phoneID }
-        if currentPhoneID == phoneID || reconnectID == phoneID { disconnect() }
+        if currentPhoneID == phoneID || reconnect?.phoneID == phoneID { disconnect() }
         store.remove(id: phoneID)
         pairedPhones = store.peers()
         ledger.forget(phoneID: phoneID)
@@ -371,7 +387,7 @@ final class SenderModel: ObservableObject {
 
     func connect(_ phone: Phone) {
         // Connecting by hand to the phone that dropped off still puts its windows back.
-        if reconnect?.phone != phone.name { reconnect = nil }
+        if reconnect?.phoneID != phone.phoneID { reconnect = nil }
         reconnectTask?.cancel()
         errorMessage = nil
         if let problem = incompatibility(phone) {
@@ -380,7 +396,7 @@ final class SenderModel: ObservableObject {
         }
         guard pairingState == nil else { return }
         guard pairedPhone(phone) != nil else {
-            errorMessage = "Pair with \(phone.name) first."
+            errorMessage = "Pair with \(label(for: phone)) first."
             return
         }
         open(phone)
@@ -412,7 +428,7 @@ final class SenderModel: ObservableObject {
             return
         }
         let phoneID = paired.id
-        let token = link.begin(peer: phone.name)
+        let token = link.begin(peer: phoneID)
         gate = SenderGate(phoneID: phoneID)
         currentPhoneID = phoneID
         let auth = (macID: macID, macName: Self.macName)
@@ -454,7 +470,8 @@ final class SenderModel: ObservableObject {
     }
 
     private func connectionChanged(_ state: PeerConnection.State, token: Int, failure: String?, tlsFailure: OSStatus?) {
-        guard link.isCurrent(token), let peer = link.peer else { return }
+        guard link.isCurrent(token), let peerID = link.peer else { return }
+        let peer = savedName(peerID)
         if state == .ready { gate?.tlsReady() }
         guard state == .closed else { return }
         if let tlsFailure, gate != nil {
@@ -471,7 +488,7 @@ final class SenderModel: ObservableObject {
             }
         } else if link.deviceName != nil {
             // It was working: remember the windows and reconnect when the phone comes back.
-            reconnect = Reconnect(phone: peer, assignments: assignments)
+            reconnect = Reconnect(phoneID: peerID, assignments: assignments)
         } else if reconnect == nil {
             errorMessage = "Couldn't connect to \(peer)." + (failure.map { " \($0)" } ?? "")
         }
@@ -486,7 +503,7 @@ final class SenderModel: ObservableObject {
     }
 
     private func checkTimeout(_ token: Int) {
-        let peer = link.peer ?? "The phone"
+        let peer = link.peer.map(savedName) ?? "The phone"
         guard link.timedOut(token) else { return }
         connection?.close()
         connection = nil
@@ -498,34 +515,49 @@ final class SenderModel: ObservableObject {
         scheduleReconnect()
     }
 
-    /// What the menu shows: paired phones first, then a few others (see `NearbyList`), so fake
-    /// adverts can't push the real phone or the rest of the menu off-screen.
-    var phoneListing: (phones: [Phone], hidden: Int) {
-        let candidates = phones.map {
+    /// Saved name for each paired phone ID.
+    private var pairedNames: [String: String] {
+        Dictionary(pairedPhones.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private func candidates(_ phones: [Phone]) -> [NearbyList.Candidate] {
+        phones.map {
             NearbyList.Candidate(name: $0.name, advertisedID: $0.advertisedID,
-                                 firstSeen: phoneFirstSeen[$0.name] ?? .distantPast)
+                                 firstSeen: phoneFirstSeen[$0.id] ?? .distantPast)
         }
-        let paired = Dictionary(pairedPhones.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        let pinned = Set([pairingState?.phone, connectingName, reconnect?.phone].compactMap { $0 })
-        let listing = NearbyList.build(candidates, paired: paired, pinned: pinned)
-        return (listing.visible.map { phones[$0] }, listing.hiddenCount)
+    }
+
+    /// What the menu shows: paired phones first, then a few others (see `NearbyList`), so fake
+    /// adverts can't push the real phone or the rest of the menu off-screen, or pass for it.
+    /// Everything is keyed by phone ID; names are only labels.
+    var phoneListing: (rows: [PhoneRow], hidden: Int) {
+        let pinned = Set([pairingState?.phoneID, connectingID, reconnect?.phoneID].compactMap { $0 })
+        let listing = NearbyList.build(candidates(phones), paired: pairedNames, pinned: pinned)
+        return (listing.rows.map { PhoneRow(phone: phones[$0.index], row: $0) }, listing.hiddenCount)
+    }
+
+    /// The phone's label in the menu ("Name · 3fa2", or the saved name if paired).
+    func label(for phone: Phone) -> String {
+        phoneListing.rows.first { $0.id == phone.id }?.row.label ?? phone.name
+    }
+
+    /// The phone an automatic reconnect goes to: only the saved paired phone ID, never a name.
+    private func reconnectTarget(_ r: Reconnect) -> Phone? {
+        NearbyList.reconnectTarget(candidates(phones), phoneID: r.phoneID, paired: pairedNames).map { phones[$0] }
     }
 
     private func phonesChanged(_ results: [Phone]) {
-        // Malformed IDs are fakes: drop them. One entry per name.
-        var seen = Set<String>()
-        let found = results.filter { phone in
-            guard phone.advertisedID.map(PairingCrypto.isValidID) ?? true else { return false }
-            return seen.insert(phone.name).inserted
-        }.sorted { $0.name < $1.name }
-        let appeared = Set(found.map(\.name)).subtracting(phones.map(\.name))
+        // Malformed IDs are fakes: drop them. Several phones may share a name; all are kept.
+        let found = results.filter { $0.advertisedID.map(PairingCrypto.isValidID) ?? true }
+            .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+        let keys = Set(found.map(\.id))
+        let appeared = keys.subtracting(phones.map(\.id))
         let now = Date()
-        phoneFirstSeen = phoneFirstSeen.filter { seen.contains($0.key) }
-        for name in appeared where phoneFirstSeen[name] == nil { phoneFirstSeen[name] = now }
+        phoneFirstSeen = phoneFirstSeen.filter { keys.contains($0.key) }
+        for key in appeared where phoneFirstSeen[key] == nil { phoneFirstSeen[key] = now }
         phones = found
         // The phone that dropped off is back (unlocked, back on Wi-Fi): reconnect right away.
-        if var r = reconnect, appeared.contains(r.phone), link.phase == .idle,
-           let phone = found.first(where: { $0.name == r.phone }) {
+        if var r = reconnect, appeared.contains(r.phoneID), link.phase == .idle, let phone = reconnectTarget(r) {
             r.backoff.reset()
             r.tries = 0
             reconnect = r
@@ -543,7 +575,7 @@ final class SenderModel: ObservableObject {
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, let r = self.reconnect, self.link.phase == .idle,
-                  let phone = self.phones.first(where: { $0.name == r.phone }) else { return }
+                  let phone = self.reconnectTarget(r) else { return }
             self.open(phone)
         }
     }
@@ -559,25 +591,27 @@ final class SenderModel: ObservableObject {
         case .accept:
             break
         case .close:
-            errorMessage = "\(link.peer ?? "The phone") sent something unexpected, so this Mac disconnected."
+            errorMessage = "\(link.peer.map(savedName) ?? "The phone") sent something unexpected, so this Mac disconnected."
             disconnect()
             return
         }
         switch message {
         case .hello(let hello):
+            // Shown cleaned (one line, Bonjour length), falling back to the saved name.
+            let helloName = DeviceNaming.clean(hello.deviceName) ?? currentPhoneID.map(savedName) ?? "The phone"
             switch ProtocolCompatibility.check(peer: hello.protocolVersion) {
             case .compatible:
                 break
             case .peerTooOld:
-                errorMessage = "Update Screenshare on \(hello.deviceName) to connect to this Mac."
+                errorMessage = "Update Screenshare on \(helloName) to connect to this Mac."
                 disconnect()
                 return
             case .peerTooNew:
-                errorMessage = "\(hello.deviceName) has a newer Screenshare. Update Screenshare on this Mac."
+                errorMessage = "\(helloName) has a newer Screenshare. Update Screenshare on this Mac."
                 disconnect()
                 return
             }
-            guard link.established(token, deviceName: hello.deviceName) else { return }
+            guard link.established(token, deviceName: helloName) else { return }
             // The phone logged in with the key: a just-made pairing is confirmed on both sides.
             if let id = currentPhoneID { _ = ledger.authenticated(phoneID: id) }
             // Keep the name the phone goes by now (it can be renamed).

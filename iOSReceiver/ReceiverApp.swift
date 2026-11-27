@@ -165,11 +165,13 @@ struct ContentView: View {
             }
             if !model.pairedMacs.isEmpty {
                 Menu {
-                    ForEach(model.pairedMacs, id: \.id) { mac in
+                    // Two Macs with the same name get an ID suffix, so the right one is forgotten.
+                    let labels = DeviceNaming.labels(model.pairedMacs.map { (id: $0.id, name: $0.name) })
+                    ForEach(Array(zip(model.pairedMacs, labels)), id: \.0.id) { mac, label in
                         Button(role: .destructive) {
                             forgetting = mac
                         } label: {
-                            Label(model.connectedMac?.id == mac.id ? "Forget this Mac (\(mac.name))" : "Forget \(mac.name)",
+                            Label(model.connectedMac?.id == mac.id ? "Forget this Mac (\(label))" : "Forget \(label)",
                                   systemImage: "xmark.circle")
                         }
                     }
@@ -231,8 +233,13 @@ private struct PairingCard: View {
                 switch model.pairing.state {
                 case .open:
                     Text("Ready to pair").font(.headline)
-                    Text("In Screenshare on your Mac, click Pair… next to “\(model.deviceName)”. Both screens will show a code to compare.")
+                    Text("In Screenshare on your Mac, click Pair… next to “\(model.deviceName) · \(model.phoneID.prefix(NearbyList.minimumSuffixLength))…”. Both screens will show a code to compare.")
                         .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    // The Mac shows the start of this ID after the name, so a phone nearby with the
+                    // same name can't be mistaken for this one.
+                    Text("This phone's ID: \(DeviceNaming.groupedID(model.phoneID))")
+                        .font(.caption.monospaced()).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                        .accessibilityLabel("This phone's ID starts \(model.phoneID.prefix(8).map(String.init).joined(separator: " "))")
                 case .lockedOut(let until):
                     Text("Pairing paused").font(.headline)
                     Text("Pairing failed too often. You can try again in \(Text(until, style: .relative)).")

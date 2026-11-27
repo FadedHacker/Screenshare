@@ -32,7 +32,8 @@ final class ReceiverModel: ObservableObject {
 
     private let netQueue = DispatchQueue(label: "net", qos: .userInteractive)
     private let store = KeychainPairingStore(service: "com.gagemcgilvra.screenshare.pairing")
-    private let phoneID: String
+    /// This phone's ID. The Mac lists it by this, and shows its start after the name.
+    let phoneID: String
     private var listener: NWListener?
     /// The authenticated connection. Others wait in `pending` until their `auth` checks out.
     private var connection: PeerConnection?

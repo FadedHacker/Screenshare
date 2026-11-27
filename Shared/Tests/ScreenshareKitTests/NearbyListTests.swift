@@ -32,7 +32,7 @@ final class NearbyListTests: XCTestCase {
 
     func testPinnedStaysVisibleOutsideTheCap() {
         let cs = (0..<9).map { c("Phone \($0)", id($0 + 10), at: Double($0)) }
-        let list = NearbyList.build(cs, paired: [:], pinned: ["Phone 0"], limit: 2)
+        let list = NearbyList.build(cs, paired: [:], pinned: [id(10)], limit: 2)
         XCTAssertEqual(names(list, cs), ["Phone 0", "Phone 8", "Phone 7"])
         XCTAssertEqual(list.hiddenCount, 6)
     }
@@ -59,10 +59,107 @@ final class NearbyListTests: XCTestCase {
         XCTAssertEqual(names(list, cs), ["Other", "First"])
     }
 
-    func testDedupeByName() {
+    func testSameNameDifferentIDsAreTwoRows() {
         let cs = [c("Same", id(1), at: 3), c("Same", id(2), at: 1)]
         let list = NearbyList.build(cs, paired: [:])
-        XCTAssertEqual(list.visible, [1])
+        XCTAssertEqual(Set(list.visible), [0, 1])
+        XCTAssertNotEqual(list.rows[0].label, list.rows[1].label)
+    }
+
+    // R6-1: a fake with the paired phone's name, seen first, can't hide or pass for it.
+    func testSameNameFakeCannotHidePairedPhone() {
+        let real = id(0xaaaa), fake = id(0xbbbb)
+        let cs = [c("Gage's iPhone", fake, at: 0), c("Gage's iPhone", real, at: 5)]
+        let list = NearbyList.build(cs, paired: [real: "Gage's iPhone"])
+        XCTAssertEqual(list.visible, [1, 0])
+        XCTAssertEqual(list.hiddenCount, 0)
+        let (paired, other) = (list.rows[0], list.rows[1])
+        XCTAssertTrue(paired.isPaired)
+        XCTAssertEqual(paired.key, real)
+        XCTAssertEqual(paired.label, "Gage's iPhone")
+        XCTAssertFalse(other.isPaired)
+        XCTAssertEqual(other.key, fake)
+        XCTAssertEqual(other.label, "Gage's iPhone · " + fake.prefix(4))
+    }
+
+    func testSameNameFakeCannotHideUnpairedPhone() {
+        let real = "3fa2" + String(repeating: "1", count: 28), fake = "77c0" + String(repeating: "2", count: 28)
+        for order in [[0, 1], [1, 0]] {
+            let base = [c("Gage's iPhone", real, at: 0), c("Gage's iPhone", fake, at: 0)]
+            let cs = order.map { base[$0] }
+            let list = NearbyList.build(cs, paired: [:])
+            XCTAssertEqual(list.visible.count, 2)
+            XCTAssertEqual(Set(list.rows.map(\.label)), ["Gage's iPhone · 3fa2", "Gage's iPhone · 77c0"])
+            XCTAssertTrue(list.rows.allSatisfy { !$0.isPaired })
+        }
+    }
+
+    func testSuffixGrowsUntilRowsDiffer() {
+        // A fake that copies all but the last digit of the real ID still gets a different label.
+        let real = String(repeating: "3", count: 31) + "a", fake = String(repeating: "3", count: 31) + "b"
+        let cs = [c("Gage's iPhone", fake, at: 0), c("Gage\u{200B}'s iPHONE ", real, at: 1)]
+        let list = NearbyList.build(cs, paired: [:])
+        XCTAssertEqual(Set(list.rows.compactMap(\.idSuffix)), [real, fake])
+    }
+
+    func testPairedRowsWithLookAlikeNamesGetSuffixes() {
+        let cs = [c("My iPhone", id(1)), c("my ｉPhone", id(2)), c("Work", id(3))]
+        let list = NearbyList.build(cs, paired: [id(1): "My iPhone", id(2): "my ｉPhone", id(3): "Work"])
+        XCTAssertTrue(list.rows.allSatisfy(\.isPaired))
+        XCTAssertEqual(list.rows.first { $0.key == id(3) }?.idSuffix, nil)
+        XCTAssertNotNil(list.rows.first { $0.key == id(1) }?.idSuffix)
+        XCTAssertEqual(Set(list.rows.map(\.label)).count, 3)
+    }
+
+    func testPinnedByIDNotName() {
+        // Pinning the real phone's ID doesn't pin a fake that has the same name.
+        let cs = [c("Gage's iPhone", id(1), at: 0), c("Gage's iPhone", id(2), at: 9)]
+            + (0..<5).map { c("Phone \($0)", id($0 + 10), at: Double($0 + 1)) }
+        let list = NearbyList.build(cs, paired: [:], pinned: [id(1)], limit: 0)
+        XCTAssertEqual(list.visible, [0])
+        XCTAssertEqual(list.hiddenCount, 6)
+    }
+
+    func testFirstSeenIsPerKey() {
+        let a = c("Gage's iPhone", id(1), at: 0)
+        XCTAssertNotEqual(a.key, c("Gage's iPhone", id(2)).key)
+        XCTAssertEqual(a.key, c("Renamed", id(1)).key)
+        XCTAssertEqual(NearbyList.key(advertisedID: nil, name: "Old"), "name:Old")
+    }
+
+    func testUniqueKeepsOnePerIDAndEverySameName() {
+        let cs = [c("X", id(1), at: 2), c("X", id(2), at: 1), c("Y", id(1), at: 1), c("X", "bad")]
+        XCTAssertEqual(NearbyList.unique(cs, paired: [:]), [1, 2])
+        XCTAssertEqual(NearbyList.unique(cs, paired: [id(1): "X"]), [0, 1])
+    }
+
+    func testReconnectTargetsTheSavedIDNotTheName() {
+        let real = id(0xaaaa), fake = id(0xbbbb)
+        let paired = [real: "Gage's iPhone"]
+        // Fake seen first, with the same name: the reconnect still goes to the paired ID.
+        var cs = [c("Gage's iPhone", fake, at: 0), c("Gage's iPhone", real, at: 5)]
+        XCTAssertEqual(NearbyList.reconnectTarget(cs, phoneID: real, paired: paired), 1)
+        // The real phone is gone: no reconnect, even though a phone with its name is listed.
+        cs.removeLast()
+        XCTAssertNil(NearbyList.reconnectTarget(cs, phoneID: real, paired: paired))
+        // Never to an ID that isn't paired.
+        XCTAssertNil(NearbyList.reconnectTarget(cs, phoneID: fake, paired: paired))
+        // A fake reusing the paired ID under another name loses to the saved name.
+        cs = [c("Fake", real, at: 0), c("Gage's iPhone", real, at: 5)]
+        XCTAssertEqual(NearbyList.reconnectTarget(cs, phoneID: real, paired: paired), 1)
+    }
+
+    func testLookAlikeKeyAndLabels() {
+        XCTAssertEqual(DeviceNaming.lookAlikeKey(" Gage\u{200B}'s ＩＰＨＯＮＥ\t"), DeviceNaming.lookAlikeKey("gage's iphone"))
+        XCTAssertNotEqual(DeviceNaming.lookAlikeKey("Gage's iPad"), DeviceNaming.lookAlikeKey("Gage's iPhone"))
+        let labels = DeviceNaming.labels([(id: id(0x1234), name: "Mac"), (id: id(0x5678), name: "mac "),
+                                          (id: id(9), name: "Studio")])
+        XCTAssertEqual(labels[2], "Studio")
+        XCTAssertTrue(labels[0].hasPrefix("Mac · "))
+        XCTAssertNotEqual(labels[0].dropFirst(6), labels[1].dropFirst(7))
+        XCTAssertEqual(DeviceNaming.groupedID("3fa281c0"), "3fa2 81c0")
+        XCTAssertEqual(DeviceNaming.distinctPrefixLength(["abcd1", "abcd2"]), 5)
+        XCTAssertEqual(DeviceNaming.distinctPrefixLength([]), 4)
     }
 
     func testFloodOfAThousandAdverts() {

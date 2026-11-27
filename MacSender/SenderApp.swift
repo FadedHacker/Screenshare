@@ -79,17 +79,17 @@ struct SenderMenu: View {
                 Text("Open Screenshare on your phone. It shows up here when it's on the same Wi-Fi or nearby.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if let name = model.reconnect?.phone, model.connectingName == nil {
+            if let id = model.reconnect?.phoneID, model.connectingID == nil {
                 HStack {
-                    Text("Reconnects to \(name) when it's back.").font(.caption).foregroundStyle(.secondary)
+                    Text("Reconnects to \(model.savedName(id)) when it's back.").font(.caption).foregroundStyle(.secondary)
                         .lineLimit(2)
                     Spacer()
                     Button("Forget") { model.disconnect() }.font(.caption)
                 }
             }
             let listing = model.phoneListing
-            ForEach(listing.phones) { phone in
-                phoneRow(phone)
+            ForEach(listing.rows) { row in
+                phoneRow(row)
             }
             if listing.hidden > 0 {
                 // Just a count: nothing to click, so a flood of fakes can't be acted on from here.
@@ -97,9 +97,9 @@ struct SenderMenu: View {
                     .accessibilityLabel("\(listing.hidden) more phones nearby, not shown")
             }
             // A phone that vanished from the list while connecting can still be cancelled.
-            if let name = model.connectingName, !model.phones.contains(where: { $0.name == name }) {
+            if let id = model.connectingID, !listing.rows.contains(where: { $0.phone.phoneID == id }) {
                 HStack {
-                    Text("Connecting to \(name)…").foregroundStyle(.secondary)
+                    Text("Connecting to \(model.savedName(id))…").foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel") { model.cancelConnect() }
                 }
@@ -108,15 +108,31 @@ struct SenderMenu: View {
     }
 
     @ViewBuilder
-    private func phoneRow(_ phone: Phone) -> some View {
+    private func phoneRow(_ item: PhoneRow) -> some View {
+        let phone = item.phone
         let paired = model.pairedPhone(phone)
+        let isPairingThis = model.pairingState.map { $0.phoneID == phone.phoneID } ?? false
+        let isConnectingThis = model.connectingID != nil && model.connectingID == phone.phoneID
         HStack {
             Image(systemName: paired != nil ? "iphone" : "iphone.slash")
-            Text(phone.name).lineLimit(1).truncationMode(.middle)
+            // Names are only labels (anyone can advertise any name): the "Paired" badge and the ID
+            // suffix tell same-name phones apart, and are never truncated.
+            Text(item.row.name).lineLimit(1).truncationMode(.middle)
+            if let suffix = item.row.idSuffix {
+                Text("· \(suffix)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .fixedSize().layoutPriority(1)
+                    .accessibilityLabel("ID \(suffix.map(String.init).joined(separator: " "))")
+            }
+            if item.row.isPaired {
+                Text("Paired").font(.caption2.bold()).foregroundStyle(.green)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .overlay(Capsule().stroke(.green.opacity(0.6)))
+                    .fixedSize().layoutPriority(1)
+            }
             Spacer()
-            if model.pairingState?.phone == phone.name {
+            if isPairingThis {
                 Text("Pairing…").foregroundStyle(.secondary)
-            } else if model.connectingName == phone.name {
+            } else if isConnectingThis {
                 ProgressView().controlSize(.small)
                 Text(paired != nil ? "Connecting…" : "Pairing…").foregroundStyle(.secondary)
                 Button("Cancel") { model.cancelConnect() }
@@ -128,7 +144,7 @@ struct SenderMenu: View {
             } else if phone.advert?.pairable == true {
                 Button("Pair…") { model.pair(phone) }
                     .disabled(model.isConnecting || model.pairingState != nil)
-                    .accessibilityHint("Shows a code to compare with the one on \(phone.name).")
+                    .accessibilityHint("Shows a code to compare with the one on \(item.row.label).")
             } else {
                 Text("Not paired").font(.caption).foregroundStyle(.secondary)
             }
@@ -138,9 +154,9 @@ struct SenderMenu: View {
                 Button("Forget This Phone") { model.forget(phoneID: paired.id) }
             }
         }
-        if let pairing = model.pairingState, pairing.phone == phone.name {
+        if let pairing = model.pairingState, isPairingThis {
             pairingPanel(pairing)
-        } else if paired == nil, model.incompatibility(phone) == nil, model.connectingName != phone.name,
+        } else if paired == nil, model.incompatibility(phone) == nil, !isConnectingThis,
                   phone.advert?.pairable != true {
             Text("To pair, tap ••• › Pair a new Mac on the phone.")
                 .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
