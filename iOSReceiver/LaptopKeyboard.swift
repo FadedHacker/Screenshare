@@ -172,7 +172,8 @@ final class TrackpadView: UIView {
         scroll.maximumNumberOfTouches = 2
         let drag = UILongPressGestureRecognizer(target: self, action: #selector(dragged))
         drag.minimumPressDuration = 0.3
-        move.require(toFail: drag)
+        // No require(toFail:) between move and drag: that made every move wait for the hold to
+        // fail. Whichever is recognized first wins; a still finger for 0.3 s starts a drag.
         [move, tap, rightTap, scroll, drag].forEach(addGestureRecognizer)
     }
 

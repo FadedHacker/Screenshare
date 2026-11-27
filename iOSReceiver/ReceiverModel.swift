@@ -11,15 +11,23 @@ final class ReceiverModel: ObservableObject {
 
     /// One renderer per possible pane. Immutable, so the network queue can read it directly.
     nonisolated let renderers: [PaneRenderer]
-    let deviceName = UIDevice.current.name
+    /// The name the Mac shows. Since iOS 16 the system name is just "iPhone", so it gets a short
+    /// suffix by default, and the user can rename it.
+    @Published private(set) var deviceName: String
 
     private let netQueue = DispatchQueue(label: "net", qos: .userInteractive)
     private var listener: NWListener?
     private var connection: PeerConnection?
     private var posture: Posture = .single
     private var panes: [PaneInfo] = []
+    private var listenerBackoff = Backoff(initial: 0.5, maximum: 30)
+    private var restartTask: Task<Void, Never>?
+
+    private static let nameKey = "deviceName"
+    private static let suffixKey = "deviceNameSuffix"
 
     init() {
+        deviceName = Self.loadName()
         renderers = [PaneRenderer(id: 0), PaneRenderer(id: 1)]
         for renderer in renderers {
             let id = renderer.id
@@ -31,7 +39,29 @@ final class ReceiverModel: ObservableObject {
 
     // MARK: - Listening
 
+    private static func loadName() -> String {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.string(forKey: nameKey), let name = DeviceNaming.clean(saved) { return name }
+        var suffix = defaults.string(forKey: suffixKey) ?? ""
+        if suffix.isEmpty {
+            suffix = DeviceNaming.randomSuffix()
+            defaults.set(suffix, forKey: suffixKey)
+        }
+        return DeviceNaming.defaultName(systemName: UIDevice.current.name, model: UIDevice.current.model, suffix: suffix)
+    }
+
+    /// Renames the phone and advertises it under the new name.
+    func rename(_ name: String) {
+        guard let name = DeviceNaming.clean(name), name != deviceName else { return }
+        UserDefaults.standard.set(name, forKey: Self.nameKey)
+        deviceName = name
+        stop()
+        start()
+    }
+
     func start() {
+        restartTask?.cancel()
+        restartTask = nil
         guard listener == nil else { return }
         do {
             let listener = try NWListener(using: PeerConnection.parameters())
@@ -39,26 +69,52 @@ final class ReceiverModel: ObservableObject {
             listener.newConnectionHandler = { [weak self] nw in
                 Task { @MainActor in self?.accept(nw) }
             }
-            listener.stateUpdateHandler = { [weak self] state in
-                if case .failed = state {
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                switch state {
+                case .ready:
+                    Task { @MainActor in self?.listenerBackoff.reset() }
+                case .failed:
                     Task { @MainActor in
-                        self?.listener?.cancel()
-                        self?.listener = nil
-                        self?.start()
+                        guard let listener else { return }
+                        self?.listenerFailed(listener)
                     }
+                default:
+                    break
                 }
             }
             listener.start(queue: netQueue)
             self.listener = listener
         } catch {
             self.listener = nil
+            scheduleRestart()
         }
     }
 
     func stop() {
+        restartTask?.cancel()
+        restartTask = nil
         listener?.cancel()
         listener = nil
         connection?.close()
+    }
+
+    /// Restarts a failed listener after a growing delay, so a failure that persists doesn't spin.
+    private func listenerFailed(_ failed: NWListener) {
+        guard listener === failed else { return }
+        failed.cancel()
+        listener = nil
+        scheduleRestart()
+    }
+
+    private func scheduleRestart() {
+        let delay = listenerBackoff.next()
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.restartTask = nil
+            self.start()
+        }
     }
 
     private func accept(_ nw: NWConnection) {
@@ -120,7 +176,9 @@ final class ReceiverModel: ObservableObject {
     // MARK: - Layout and input
 
     func updateLayout(_ layout: PaneLayout, scale: Double, fill: Bool) {
-        let fps = UIScreen.main.maximumFramesPerSecond
+        let fps = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.screen.maximumFramesPerSecond }
+            .max() ?? 60
         let newPanes = layout.paneInfos(scale: scale, maxFPS: fps, fill: fill)
         guard newPanes != panes || layout.posture != posture else { return }
         posture = layout.posture

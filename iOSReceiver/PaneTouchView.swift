@@ -109,8 +109,10 @@ final class PaneTouchView: UIView {
         guard g.state == .changed else { return }
         let t = g.translation(in: self)
         g.setTranslation(.zero, in: self)
-        // Finger travel in Mac-window terms: undo the local zoom.
-        onInput?(.scroll(dx: Double(t.x / zoom), dy: Double(t.y / zoom)))
+        // Finger travel in Mac-window terms: undo the local zoom. The position tells the Mac
+        // which part of the window (and which window) to scroll.
+        let (x, y) = position(g)
+        onInput?(.scroll(dx: Double(t.x / zoom), dy: Double(t.y / zoom), x: x, y: y))
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {

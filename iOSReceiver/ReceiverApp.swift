@@ -30,6 +30,8 @@ struct ContentView: View {
     /// Edge to edge, under the camera cutout and rounded corners, with the menu button faded.
     @AppStorage("fillScreen") private var fillScreen = false
     @State private var keyboardUp = false
+    @State private var renaming = false
+    @State private var newName = ""
 
     private var preference: LayoutPreference { LayoutPreference(rawValue: preferenceRaw) ?? .automatic }
 
@@ -62,6 +64,13 @@ struct ContentView: View {
         .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) { controls }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        .alert("Rename this phone", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Save") { model.rename(newName) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This is the name your Mac shows in its list of phones.")
+        }
     }
 
     @ViewBuilder
@@ -117,6 +126,12 @@ struct ContentView: View {
                 } label: {
                     Label(keyboardUp ? "Hide keyboard" : "Keyboard", systemImage: "keyboard")
                 }
+            }
+            Button {
+                newName = model.deviceName
+                renaming = true
+            } label: {
+                Label("Rename this phone…", systemImage: "pencil")
             }
         } label: {
             Image(systemName: "ellipsis")
