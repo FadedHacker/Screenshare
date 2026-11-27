@@ -1,0 +1,136 @@
+import ScreenshareKit
+import SwiftUI
+
+@main
+struct ReceiverApp: App {
+    @StateObject private var model = ReceiverModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environmentObject(model)
+                .preferredColorScheme(.dark)
+                .onAppear { model.start() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: model.start()
+            case .background: model.stop()
+            default: break
+            }
+        }
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject private var model: ReceiverModel
+    @Environment(\.displayScale) private var displayScale
+    @AppStorage("layoutPreference") private var preferenceRaw = LayoutPreference.automatic.rawValue
+    @State private var keyboardUp = false
+
+    private var preference: LayoutPreference { LayoutPreference(rawValue: preferenceRaw) ?? .automatic }
+
+    var body: some View {
+        GeometryReader { geo in
+            let layout = PaneLayout.make(width: geo.size.width, height: geo.size.height, preference: preference)
+            ZStack(alignment: .topLeading) {
+                ForEach(layout.frames, id: \.id) { frame in
+                    pane(frame.id)
+                        .frame(width: frame.width, height: frame.height)
+                        .offset(x: frame.x, y: frame.y)
+                }
+                KeyCatcher(isActive: $keyboardUp) { model.sendKey($0) }
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+            }
+            .onAppear { model.updateLayout(layout, scale: displayScale) }
+            .onChange(of: layout) { _, new in model.updateLayout(new, scale: displayScale) }
+        }
+        .background(Color.black.ignoresSafeArea())
+        .overlay(alignment: .bottomTrailing) { controls }
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+    }
+
+    @ViewBuilder
+    private func pane(_ id: Int) -> some View {
+        ZStack(alignment: .top) {
+            PaneVideo(renderer: model.renderers[id]) { model.send($0, pane: id) }
+            if let title = model.titles[id] {
+                TitleChip(title: title)
+            } else {
+                waiting(id)
+            }
+        }
+        .overlay {
+            if model.focusedPane == id && keyboardUp {
+                RoundedRectangle(cornerRadius: 4).stroke(Color.accentColor.opacity(0.6), lineWidth: 2).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func waiting(_ id: Int) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: model.isConnected ? "macwindow" : "laptopcomputer.and.iphone")
+                .font(.system(size: 44, weight: .light))
+            Text(model.isConnected ? "Pick a window for this side" : "Waiting for your Mac")
+                .font(.headline)
+            Text(model.isConnected
+                 ? "Use the Screenshare menu on your Mac's menu bar."
+                 : "Open Screenshare on your Mac and connect to “\(model.deviceName)”.")
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+
+    private var controls: some View {
+        Menu {
+            Picker("Layout", selection: $preferenceRaw) {
+                Label("Automatic", systemImage: "rectangle.split.2x1").tag(LayoutPreference.automatic.rawValue)
+                Label("One window", systemImage: "rectangle").tag(LayoutPreference.single.rawValue)
+                Label("Two windows", systemImage: "rectangle.split.2x1.fill").tag(LayoutPreference.split.rawValue)
+                Label("Span when unfolded", systemImage: "arrow.left.and.right.square").tag(LayoutPreference.span.rawValue)
+            }
+            Button {
+                keyboardUp.toggle()
+            } label: {
+                Label(keyboardUp ? "Hide keyboard" : "Keyboard", systemImage: "keyboard")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 36, height: 36)
+                .background(.ultraThinMaterial, in: Circle())
+                .opacity(0.7)
+        }
+        .padding(10)
+    }
+}
+
+/// Shows the window's name for a moment when a stream starts.
+private struct TitleChip: View {
+    let title: String
+    @State private var visible = true
+
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.top, 8)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(false)
+            .task(id: title) {
+                visible = true
+                try? await Task.sleep(for: .seconds(2))
+                withAnimation(.easeOut(duration: 0.4)) { visible = false }
+            }
+    }
+}

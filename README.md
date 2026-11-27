@@ -1,0 +1,79 @@
+# Screenshare
+
+Show your Mac's windows on your phone so they look like they were made for it. The phone gets
+one window per screen half when it's unfolded (or one window across both halves), and one
+window when it's folded. Each window is resized on the Mac to the phone's shape and streamed at
+the phone's exact pixel resolution, so text stays sharp instead of being a shrunken desktop.
+
+Windows support is planned; the Mac sender comes first.
+
+## How it works
+
+```
+Mac (menu-bar app)                                    Phone
+ScreenCaptureKit ─▶ VideoToolbox HEVC ─▶ TCP ─────▶  AVSampleBufferDisplayLayer
+  one stream per window, at the pane's pixel size    one layer per pane, drawn 1:1
+Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  touches, scroll, keyboard
+  resizes the window to the pane's shape
+```
+
+- **Discovery:** the phone advertises `_screenshare._tcp` over Bonjour, and the Mac lists phones
+  it finds. Peer-to-peer is on, so it also works when the two aren't on the same Wi-Fi.
+- **Layout:** `PaneLayout` decides how to divide the phone's screen. A display whose short side is
+  at least 600 points and that is close to square counts as unfolded, and is split across its
+  long side. Folding, unfolding or rotating sends a new layout, and the Mac restarts each stream
+  at the new size.
+- **Sharpness:** each window is captured at the pane's size in pixels and HEVC-encoded with
+  a high bitrate cap. When motion stops, the last frame is encoded once more so text sharpens.
+  An idle window sends no frames at all.
+- **Latency:** no B-frames, real-time encoding, `TCP_NODELAY`, and frames shown as soon as they're
+  decoded. If the network backs up, the sender skips frames rather than queueing them.
+- **Input:** tap = click (tap twice to double-click), drag = click-drag, long press = right click,
+  two-finger drag = scroll, pinch = zoom on the phone (two-finger double tap resets). The ••• button
+  opens the keyboard and switches between layouts.
+
+## Layout
+
+| Path | What's there |
+| --- | --- |
+| `Shared/` | `ScreenshareKit` Swift package used by both apps: messages, wire format, layout math, networking. Has unit tests. |
+| `MacSender/` | Menu-bar app: finds phones, captures and encodes windows, resizes them, injects input. |
+| `iOSReceiver/` | Phone app: advertises itself, works out the pane layout, decodes and shows video, sends touches. |
+| `project.yml` | XcodeGen spec that generates the Xcode project for both apps. |
+
+## Building
+
+Needs a Mac with Xcode 15 or later, macOS 14+ for the sender and iOS 17+ on the phone.
+
+```sh
+brew install xcodegen
+xcodegen                      # creates Screenshare.xcodeproj
+open Screenshare.xcodeproj
+```
+
+1. In each target's **Signing & Capabilities**, choose your team, and change the bundle IDs from
+   `com.example.screenshare.*` to your own.
+2. Run **iOSReceiver** on your phone, and allow local network access when asked.
+3. Run **MacSender**. It lives in the menu bar (phone icon). Allow **Screen Recording** and
+   **Accessibility** from its menu, then quit and reopen it so macOS applies them.
+4. Pick your phone, then choose a window for each side.
+
+Run the shared package's tests with `swift test --package-path Shared`.
+
+## Status
+
+This is a first version. It hasn't been compiled or run yet, so expect a round of build fixes in Xcode.
+
+Known gaps and next steps:
+
+- **Zooming is local.** Zooming in on the phone enlarges the existing pixels. Next: ask the Mac to
+  capture just the zoomed region at full resolution.
+- **Shared cursor.** Touch input moves the Mac's real cursor.
+- **TCP only.** It's fine on a good local network, but a lost packet holds up the frames behind it.
+  Next: send video over UDP and request a keyframe when a frame is lost.
+- **4:2:0 color.** Fine colored text, like syntax highlighting, can fringe slightly. HEVC 4:4:4 is
+  available on Apple silicon and could be offered as a "max quality" option.
+- **Hinge.** `PaneLayout.make` accepts a hinge gap, but the app passes 0. Set it once it's measured
+  on real hardware.
+- **Windows sender.** Planned with Windows.Graphics.Capture and Media Foundation, using the same wire
+  format (`Shared/Sources/ScreenshareKit/Framing.swift` documents it).

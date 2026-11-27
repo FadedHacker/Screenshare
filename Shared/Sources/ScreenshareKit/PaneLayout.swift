@@ -1,0 +1,78 @@
+import Foundation
+
+public enum LayoutPreference: String, Codable, CaseIterable, Sendable {
+    case automatic, single, split, span
+}
+
+public struct PaneFrame: Equatable, Sendable {
+    public var id: Int
+    /// Position and size in the phone's points, top-left origin.
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+}
+
+public struct PaneLayout: Equatable, Sendable {
+    public var posture: Posture
+    public var frames: [PaneFrame]
+
+    /// A display counts as unfolded when its short side is at least this many points and it is
+    /// close to square. Folded phones and the cover screen are tall and narrow, so they never match.
+    public static let unfoldedMinShortSide = 600.0
+    public static let unfoldedAspect = 0.7...1.45
+
+    public static func isUnfolded(width: Double, height: Double) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        return min(width, height) >= unfoldedMinShortSide && unfoldedAspect.contains(width / height)
+    }
+
+    /// Splits the container into panes. `hingeWidth` is a gap in points left empty between the
+    /// two halves (zero for a seamless fold).
+    public static func make(width: Double, height: Double, preference: LayoutPreference, hingeWidth: Double = 0) -> PaneLayout {
+        let unfolded = isUnfolded(width: width, height: height)
+        let posture: Posture
+        switch preference {
+        case .automatic: posture = unfolded ? .split : .single
+        case .single: posture = .single
+        case .split: posture = .split
+        case .span: posture = unfolded ? .span : .single
+        }
+
+        let full = PaneFrame(id: 0, x: 0, y: 0, width: width, height: height)
+        guard posture == .split else { return PaneLayout(posture: posture, frames: [full]) }
+
+        // Split across the long side so each half keeps a usable shape.
+        if width >= height {
+            let half = (width - hingeWidth) / 2
+            return PaneLayout(posture: .split, frames: [
+                PaneFrame(id: 0, x: 0, y: 0, width: half, height: height),
+                PaneFrame(id: 1, x: half + hingeWidth, y: 0, width: half, height: height),
+            ])
+        } else {
+            let half = (height - hingeWidth) / 2
+            return PaneLayout(posture: .split, frames: [
+                PaneFrame(id: 0, x: 0, y: 0, width: width, height: half),
+                PaneFrame(id: 1, x: 0, y: half + hingeWidth, width: width, height: half),
+            ])
+        }
+    }
+
+    public func paneInfos(scale: Double, maxFPS: Int) -> [PaneInfo] {
+        frames.map { f in
+            PaneInfo(
+                id: f.id,
+                pixelWidth: Self.evenPixels(f.width * scale),
+                pixelHeight: Self.evenPixels(f.height * scale),
+                pointWidth: f.width,
+                pointHeight: f.height,
+                maxFPS: maxFPS
+            )
+        }
+    }
+
+    /// Video encoders want even dimensions.
+    static func evenPixels(_ value: Double) -> Int {
+        max(2, Int(value.rounded(.down)) & ~1)
+    }
+}

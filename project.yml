@@ -1,0 +1,75 @@
+# Generate Screenshare.xcodeproj with XcodeGen:  brew install xcodegen && xcodegen
+name: Screenshare
+options:
+  bundleIdPrefix: com.example.screenshare
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+packages:
+  ScreenshareKit:
+    path: Shared
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    # Set to your Apple Developer team ID (Xcode › Settings › Accounts), or pick a team in Xcode.
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  MacSender:
+    type: application
+    platform: macOS
+    sources: [MacSender]
+    dependencies:
+      - package: ScreenshareKit
+    settings:
+      base:
+        PRODUCT_NAME: Screenshare
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.screenshare.mac
+        ENABLE_HARDENED_RUNTIME: YES
+        # Posting input events and resizing other apps' windows doesn't work in the App Sandbox.
+        ENABLE_APP_SANDBOX: NO
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: MacSender/Info.plist
+      properties:
+        CFBundleDisplayName: Screenshare
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: Screenshare finds your phone on the local network to show your windows on it.
+        NSBonjourServices: [_screenshare._tcp]
+
+  iOSReceiver:
+    type: application
+    platform: iOS
+    sources: [iOSReceiver]
+    dependencies:
+      - package: ScreenshareKit
+    settings:
+      base:
+        PRODUCT_NAME: Screenshare
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.screenshare.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: iOSReceiver/Info.plist
+      properties:
+        CFBundleDisplayName: Screenshare
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIRequiresFullScreen: false
+        UIStatusBarHidden: true
+        # Lets the video run at 120 Hz on ProMotion screens.
+        CADisableMinimumFrameDurationOnPhone: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: Screenshare lets your Mac find this phone so it can show your windows here.
+        NSBonjourServices: [_screenshare._tcp]

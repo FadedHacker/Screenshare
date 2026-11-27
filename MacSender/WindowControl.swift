@@ -1,0 +1,105 @@
+import AppKit
+import ApplicationServices
+import ScreenshareKit
+
+/// Moves and resizes another app's window through the Accessibility API, so it takes the shape of
+/// the phone pane it's shown on. Needs Accessibility permission.
+final class WindowControl {
+    let pid: pid_t
+    private let element: AXUIElement
+    private var originalFrame: CGRect?
+
+    static var isTrusted: Bool { AXIsProcessTrusted() }
+
+    static func requestTrust() {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
+
+    /// Finds the AX window whose frame best matches `frame` (global, top-left origin).
+    init?(pid: pid_t, frame: CGRect) {
+        let app = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement], !windows.isEmpty else { return nil }
+        let best = windows.min { a, b in
+            Self.distance(Self.frame(of: a), frame) < Self.distance(Self.frame(of: b), frame)
+        }
+        guard let best else { return nil }
+        self.pid = pid
+        self.element = best
+    }
+
+    /// Current frame in global coordinates, top-left origin (the same space CGEvent uses).
+    var frame: CGRect? { Self.frame(of: element) }
+
+    /// Resizes the window to `size` points, shrunk to fit on its screen, and keeps it on screen.
+    /// Returns the frame the app actually accepted; apps can enforce minimum sizes.
+    @discardableResult
+    func resize(to size: CGSize) -> CGRect? {
+        guard let current = frame else { return nil }
+        if originalFrame == nil { originalFrame = current }
+
+        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: current.midX, y: NSScreen.screens[0].frame.maxY - current.midY)) }
+            ?? NSScreen.main
+        var target = size
+        var origin = current.origin
+        if let screen {
+            // Convert the visible frame to top-left coordinates.
+            let primaryMaxY = NSScreen.screens[0].frame.maxY
+            let visible = screen.visibleFrame
+            let top = primaryMaxY - visible.maxY
+            let fitted = StreamTuning.fit(width: size.width, height: size.height, within: visible.width, visible.height)
+            target = CGSize(width: fitted.width, height: fitted.height)
+            origin.x = min(max(origin.x, visible.minX), visible.maxX - target.width)
+            origin.y = min(max(origin.y, top), top + visible.height - target.height)
+        }
+        set(kAXPositionAttribute, origin)
+        set(kAXSizeAttribute, target)
+        return frame
+    }
+
+    func restore() {
+        guard let originalFrame else { return }
+        set(kAXSizeAttribute, originalFrame.size)
+        set(kAXPositionAttribute, originalFrame.origin)
+        self.originalFrame = nil
+    }
+
+    func raise() {
+        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        _ = NSRunningApplication(processIdentifier: pid)?.activate()
+    }
+
+    // MARK: - AX helpers
+
+    private func set(_ attribute: String, _ point: CGPoint) {
+        var p = point
+        if let value = AXValueCreate(.cgPoint, &p) { AXUIElementSetAttributeValue(element, attribute as CFString, value) }
+    }
+
+    private func set(_ attribute: String, _ size: CGSize) {
+        var s = size
+        if let value = AXValueCreate(.cgSize, &s) { AXUIElementSetAttributeValue(element, attribute as CFString, value) }
+    }
+
+    private static func frame(of element: AXUIElement) -> CGRect? {
+        var posValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posValue) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
+              let posValue, let sizeValue else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        // swiftlint:disable:next force_cast
+        AXValueGetValue(posValue as! AXValue, .cgPoint, &origin)
+        // swiftlint:disable:next force_cast
+        AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+        return CGRect(origin: origin, size: size)
+    }
+
+    private static func distance(_ a: CGRect?, _ b: CGRect) -> CGFloat {
+        guard let a else { return .greatestFiniteMagnitude }
+        return abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
+    }
+}
