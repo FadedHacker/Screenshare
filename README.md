@@ -28,6 +28,16 @@ Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  t
   An idle window sends no frames at all.
 - **Latency:** no B-frames, real-time encoding, `TCP_NODELAY`, and frames shown as soon as they're
   decoded. If the network backs up, the sender skips frames rather than queueing them.
+- **Layouts** (from the ••• button):
+  - **Automatic:** two windows when unfolded, one when folded.
+  - **One window**, **Two windows**, or **Span when unfolded**.
+  - **Laptop:** one window above the fold, and a Mac keyboard with ⌘ ⌥ ⌃ ⇧ and a trackpad below
+    it. On the keyboard, tap a modifier for the next key or tap it twice to lock it. On the trackpad,
+    one finger moves the cursor, tap clicks, a two-finger tap right-clicks, two fingers scroll, and
+    hold-then-move drags.
+- **Fill screen:** a toggle that works with any layout. The video goes edge to edge, under the camera
+  cutout and rounded corners, and the ••• button fades. If an app won't let its window take the exact
+  shape (minimum sizes), the Mac crops the window's edges instead of showing bars.
 - **Input:** tap = click (tap twice to double-click), drag = click-drag, long press = right click,
   two-finger drag = scroll, pinch = zoom on the phone (two-finger double tap resets). The ••• button
   opens the keyboard and switches between layouts.
@@ -73,6 +83,8 @@ Known gaps and next steps:
   Next: send video over UDP and request a keyframe when a frame is lost.
 - **4:2:0 color.** Fine colored text, like syntax highlighting, can fringe slightly. HEVC 4:4:4 is
   available on Apple silicon and could be offered as a "max quality" option.
+- **Laptop posture isn't detected.** You pick Laptop yourself; the phone doesn't tell the app how
+  far it's folded.
 - **Hinge.** `PaneLayout.make` accepts a hinge gap, but the app passes 0. Set it once it's measured
   on real hardware.
 - **Windows sender.** Planned with Windows.Graphics.Capture and Media Foundation, using the same wire

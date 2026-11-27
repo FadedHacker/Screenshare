@@ -122,6 +122,7 @@ struct SenderMenu: View {
         case .single: return "Folded"
         case .split: return "Unfolded · 2 windows"
         case .span: return "Unfolded · 1 window"
+        case .laptop: return "Laptop · keyboard below"
         }
     }
 

@@ -27,6 +27,8 @@ struct ContentView: View {
     @EnvironmentObject private var model: ReceiverModel
     @Environment(\.displayScale) private var displayScale
     @AppStorage("layoutPreference") private var preferenceRaw = LayoutPreference.automatic.rawValue
+    /// Edge to edge, under the camera cutout and rounded corners, with the menu button faded.
+    @AppStorage("fillScreen") private var fillScreen = false
     @State private var keyboardUp = false
 
     private var preference: LayoutPreference { LayoutPreference(rawValue: preferenceRaw) ?? .automatic }
@@ -40,15 +42,24 @@ struct ContentView: View {
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.x, y: frame.y)
                 }
+                if let keyboard = layout.keyboard {
+                    LaptopKeyboard { model.send($0, pane: 0) }
+                        .frame(width: keyboard.width, height: keyboard.height)
+                        .offset(x: keyboard.x, y: keyboard.y)
+                }
                 KeyCatcher(isActive: $keyboardUp) { model.sendKey($0) }
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
             }
-            .onAppear { model.updateLayout(layout, scale: displayScale) }
-            .onChange(of: layout) { _, new in model.updateLayout(new, scale: displayScale) }
+            .onAppear { model.updateLayout(layout, scale: displayScale, fill: fillScreen) }
+            .onChange(of: layout) { _, new in model.updateLayout(new, scale: displayScale, fill: fillScreen) }
+            .onChange(of: fillScreen) { _, fill in model.updateLayout(layout, scale: displayScale, fill: fill) }
         }
+        // The system keyboard floats over the video rather than shrinking it, which would restart the streams.
+        .ignoresSafeArea(.keyboard)
+        .ignoresSafeArea(.container, edges: fillScreen ? .all : [])
         .background(Color.black.ignoresSafeArea())
-        .overlay(alignment: .bottomTrailing) { controls }
+        .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) { controls }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
     }
@@ -95,18 +106,24 @@ struct ContentView: View {
                 Label("One window", systemImage: "rectangle").tag(LayoutPreference.single.rawValue)
                 Label("Two windows", systemImage: "rectangle.split.2x1.fill").tag(LayoutPreference.split.rawValue)
                 Label("Span when unfolded", systemImage: "arrow.left.and.right.square").tag(LayoutPreference.span.rawValue)
+                Label("Laptop (keyboard below)", systemImage: "laptopcomputer").tag(LayoutPreference.laptop.rawValue)
             }
-            Button {
-                keyboardUp.toggle()
-            } label: {
-                Label(keyboardUp ? "Hide keyboard" : "Keyboard", systemImage: "keyboard")
+            Toggle(isOn: $fillScreen) {
+                Label("Fill screen", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+            if preference != .laptop {
+                Button {
+                    keyboardUp.toggle()
+                } label: {
+                    Label(keyboardUp ? "Hide keyboard" : "Keyboard", systemImage: "keyboard")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 36, height: 36)
                 .background(.ultraThinMaterial, in: Circle())
-                .opacity(0.7)
+                .opacity(fillScreen ? 0.15 : 0.7)
         }
         .padding(10)
     }

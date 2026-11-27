@@ -38,6 +38,14 @@ final class SenderModel: ObservableObject {
         let injector = InputInjector()
     }
 
+    /// In fill mode, the centered part of the window with the pane's shape, in window points.
+    private static func crop(for pane: PaneInfo, windowFrame: CGRect?) -> CGRect? {
+        guard pane.fill, let frame = windowFrame, pane.pointHeight > 0 else { return nil }
+        let c = StreamTuning.centerCrop(content: (Double(frame.width), Double(frame.height)),
+                                        aspect: pane.pointWidth / pane.pointHeight)
+        return CGRect(x: c.x, y: c.y, width: c.width, height: c.height)
+    }
+
     func start() {
         let browser = NWBrowser(for: .bonjour(type: bonjourServiceType, domain: nil), using: PeerConnection.parameters())
         browser.browseResultsChangedHandler = { [weak self] results, _ in
@@ -116,8 +124,7 @@ final class SenderModel: ObservableObject {
         case .input(let event):
             guard let stream = active[event.paneID], let control = stream.control,
                   let pane = panes.first(where: { $0.id == event.paneID }) else { return }
-            stream.injector.handle(event.kind, window: control,
-                                   paneSize: CGSize(width: pane.pixelWidth, height: pane.pixelHeight))
+            stream.injector.handle(event.kind, window: control, pane: pane, crop: stream.streamer.crop)
         case .requestKeyframe(let paneID):
             active[paneID]?.streamer.requestKeyframe()
         case .streamStarted, .streamStopped:
@@ -179,7 +186,8 @@ final class SenderModel: ObservableObject {
         for (paneID, stream) in active {
             guard let pane = panes.first(where: { $0.id == paneID }) else { continue }
             let size = StreamTuning.windowSize(for: pane, textScale: textScale)
-            stream.control?.resize(to: CGSize(width: size.width, height: size.height))
+            let frame = stream.control?.resize(to: CGSize(width: size.width, height: size.height))
+            if pane.fill { stream.streamer.updateCrop(Self.crop(for: pane, windowFrame: frame)) }
         }
     }
 
@@ -196,13 +204,14 @@ final class SenderModel: ObservableObject {
               let window = windows.first(where: { $0.windowID == windowID }) else { return }
 
         var control: WindowControl?
+        var frame: CGRect? = window.frame
         if let pid = window.owningApplication?.processID {
             control = WindowControl(pid: pid, frame: window.frame)
             let size = StreamTuning.windowSize(for: pane, textScale: textScale)
-            control?.resize(to: CGSize(width: size.width, height: size.height))
+            frame = control?.resize(to: CGSize(width: size.width, height: size.height)) ?? frame
         }
 
-        let streamer = WindowStreamer(window: window, pane: pane, fps: fps)
+        let streamer = WindowStreamer(window: window, pane: pane, fps: fps, crop: Self.crop(for: pane, windowFrame: frame))
         let queue = netQueue
         streamer.onPacket = { packet in queue.async { connection.send(packet) } }
         streamer.isCongested = { queue.sync { connection.isCongested } }

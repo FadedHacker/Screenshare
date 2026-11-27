@@ -1,7 +1,7 @@
 import Foundation
 
 public enum LayoutPreference: String, Codable, CaseIterable, Sendable {
-    case automatic, single, split, span
+    case automatic, single, split, span, laptop
 }
 
 public struct PaneFrame: Equatable, Sendable {
@@ -16,6 +16,8 @@ public struct PaneFrame: Equatable, Sendable {
 public struct PaneLayout: Equatable, Sendable {
     public var posture: Posture
     public var frames: [PaneFrame]
+    /// Where the on-screen keyboard and trackpad go in laptop posture.
+    public var keyboard: PaneFrame?
 
     /// A display counts as unfolded when its short side is at least this many points and it is
     /// close to square. Folded phones and the cover screen are tall and narrow, so they never match.
@@ -37,9 +39,17 @@ public struct PaneLayout: Equatable, Sendable {
         case .single: posture = .single
         case .split: posture = .split
         case .span: posture = unfolded ? .span : .single
+        case .laptop: posture = .laptop
         }
 
         let full = PaneFrame(id: 0, x: 0, y: 0, width: width, height: height)
+        if posture == .laptop {
+            // Like a half-open laptop: the window above the fold, keys below it.
+            let half = (height - hingeWidth) / 2
+            return PaneLayout(posture: .laptop,
+                              frames: [PaneFrame(id: 0, x: 0, y: 0, width: width, height: half)],
+                              keyboard: PaneFrame(id: -1, x: 0, y: half + hingeWidth, width: width, height: half))
+        }
         guard posture == .split else { return PaneLayout(posture: posture, frames: [full]) }
 
         // Split across the long side so each half keeps a usable shape.
@@ -58,7 +68,7 @@ public struct PaneLayout: Equatable, Sendable {
         }
     }
 
-    public func paneInfos(scale: Double, maxFPS: Int) -> [PaneInfo] {
+    public func paneInfos(scale: Double, maxFPS: Int, fill: Bool = false) -> [PaneInfo] {
         frames.map { f in
             PaneInfo(
                 id: f.id,
@@ -66,7 +76,8 @@ public struct PaneLayout: Equatable, Sendable {
                 pixelHeight: Self.evenPixels(f.height * scale),
                 pointWidth: f.width,
                 pointHeight: f.height,
-                maxFPS: maxFPS
+                maxFPS: maxFPS,
+                fill: fill
             )
         }
     }

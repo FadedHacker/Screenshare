@@ -8,6 +8,8 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     let pane: PaneInfo
     let window: SCWindow
     let fps: Int
+    /// Part of the window to capture, in window points (fill mode); nil captures all of it.
+    private(set) var crop: CGRect?
 
     /// Called on the capture queue.
     var onPacket: ((Packet) -> Void)?
@@ -17,6 +19,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private let queue = DispatchQueue(label: "capture.pane", qos: .userInteractive)
     private var stream: SCStream?
+    private var config = SCStreamConfiguration()
     private var encoder: VideoEncoder?
     private var lastBuffer: CVPixelBuffer?
     private var lastFrameAt = Date.distantPast
@@ -27,10 +30,11 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// After motion stops, the last frame is encoded once more so the encoder can sharpen it.
     private static let refineDelay: TimeInterval = 0.25
 
-    init(window: SCWindow, pane: PaneInfo, fps: Int) {
+    init(window: SCWindow, pane: PaneInfo, fps: Int, crop: CGRect?) {
         self.window = window
         self.pane = pane
         self.fps = min(fps, pane.maxFPS)
+        self.crop = crop
     }
 
     func start() async throws {
@@ -44,7 +48,6 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         self.encoder = encoder
 
-        let config = SCStreamConfiguration()
         config.width = pane.pixelWidth
         config.height = pane.pixelHeight
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
@@ -57,6 +60,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         config.showsCursor = true
         config.queueDepth = 5
         config.backgroundColor = .black
+        if let crop { config.sourceRect = crop }
 
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
@@ -72,6 +76,13 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         let stream = self.stream
         self.stream = nil
         Task { try? await stream?.stopCapture() }
+    }
+
+    /// The window changed size: capture a new part of it.
+    func updateCrop(_ crop: CGRect?) {
+        self.crop = crop
+        config.sourceRect = crop ?? .null
+        stream?.updateConfiguration(config) { _ in }
     }
 
     func requestKeyframe() {

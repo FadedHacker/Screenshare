@@ -119,9 +119,9 @@ final class ReceiverModel: ObservableObject {
 
     // MARK: - Layout and input
 
-    func updateLayout(_ layout: PaneLayout, scale: Double) {
+    func updateLayout(_ layout: PaneLayout, scale: Double, fill: Bool) {
         let fps = UIScreen.main.maximumFramesPerSecond
-        let newPanes = layout.paneInfos(scale: scale, maxFPS: fps)
+        let newPanes = layout.paneInfos(scale: scale, maxFPS: fps, fill: fill)
         guard newPanes != panes || layout.posture != posture else { return }
         posture = layout.posture
         panes = newPanes

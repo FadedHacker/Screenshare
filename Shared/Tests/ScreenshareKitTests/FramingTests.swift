@@ -9,6 +9,12 @@ final class FramingTests: XCTestCase {
         .control(.input(InputEvent(paneID: 1, kind: .pointerDown(x: 0.25, y: 0.75, button: .right)))),
         .control(.input(InputEvent(paneID: 0, kind: .text("héllo 👋")))),
         .control(.requestKeyframe(paneID: 1)),
+        .control(.input(InputEvent(paneID: 0, kind: .keyPress(key: "c", modifiers: [.command, .shift])))),
+        .control(.input(InputEvent(paneID: 0, kind: .pointerDelta(dx: -3.5, dy: 2)))),
+        .control(.input(InputEvent(paneID: 0, kind: .button(.left, down: true)))),
+        .control(.layout(posture: .laptop, panes: [
+            PaneInfo(id: 0, pixelWidth: 2000, pixelHeight: 1000, pointWidth: 800, pointHeight: 400, maxFPS: 60, fill: true),
+        ])),
         .videoFormat(VideoFormat(paneID: 1, codec: .hevc, width: 1200, height: 1800, parameterSets: [
             Data([0x40, 0x01, 0x0c]), Data([0x42, 0x01]), Data([0x44]),
         ])),
@@ -65,6 +71,31 @@ final class LayoutTests: XCTestCase {
     func testSpanFallsBackWhenFolded() {
         XCTAssertEqual(PaneLayout.make(width: 800, height: 700, preference: .span).posture, .span)
         XCTAssertEqual(PaneLayout.make(width: 390, height: 844, preference: .span).posture, .single)
+    }
+
+    func testLaptopPutsKeyboardBelowTheFold() {
+        let layout = PaneLayout.make(width: 800, height: 700, preference: .laptop, hingeWidth: 10)
+        XCTAssertEqual(layout.posture, .laptop)
+        XCTAssertEqual(layout.frames.count, 1)
+        XCTAssertEqual(layout.frames[0].height, 345)
+        XCTAssertEqual(layout.keyboard?.y, 355)
+        XCTAssertEqual(layout.keyboard?.height, 345)
+        XCTAssertNil(PaneLayout.make(width: 800, height: 700, preference: .split).keyboard)
+    }
+
+    func testCenterCrop() {
+        let wide = StreamTuning.centerCrop(content: (200, 100), aspect: 1)
+        XCTAssertEqual(wide.x, 50)
+        XCTAssertEqual(wide.width, 100)
+        let tall = StreamTuning.centerCrop(content: (100, 300), aspect: 0.5)
+        XCTAssertEqual(tall.y, 50)
+        XCTAssertEqual(tall.height, 200)
+    }
+
+    func testKeyNamesHaveNoDuplicates() {
+        let all = KeyNames.named + KeyNames.characters
+        XCTAssertEqual(Set(all).count, all.count)
+        XCTAssertTrue(KeyNames.characters.contains("\\"))
     }
 
     func testPixelsAreEven() {

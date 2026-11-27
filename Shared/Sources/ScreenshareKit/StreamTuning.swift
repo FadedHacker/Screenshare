@@ -26,6 +26,18 @@ public enum StreamTuning {
         return ((width * s).rounded(.down), (height * s).rounded(.down))
     }
 
+    /// The largest centered rect with `aspect` (width / height) that fits inside the content. Used to
+    /// crop a window that couldn't take the pane's exact shape, so it still fills the pane.
+    public static func centerCrop(content: (width: Double, height: Double), aspect: Double) -> (x: Double, y: Double, width: Double, height: Double) {
+        guard content.width > 0, content.height > 0, aspect > 0 else { return (0, 0, content.width, content.height) }
+        if content.width / content.height > aspect {
+            let w = content.height * aspect
+            return ((content.width - w) / 2, 0, w, content.height)
+        }
+        let h = content.width / aspect
+        return (0, (content.height - h) / 2, content.width, h)
+    }
+
     /// Where content of the given aspect sits when aspect-fit and centered in a container.
     public static func aspectFitRect(content: (width: Double, height: Double), in container: (width: Double, height: Double)) -> (x: Double, y: Double, width: Double, height: Double) {
         guard content.width > 0, content.height > 0 else { return (0, 0, container.width, container.height) }
