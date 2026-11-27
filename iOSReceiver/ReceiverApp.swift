@@ -32,6 +32,7 @@ struct ContentView: View {
     @State private var keyboardUp = false
     @State private var renaming = false
     @State private var newName = ""
+    @State private var forgetting: PairedPeer?
 
     private var preference: LayoutPreference { LayoutPreference(rawValue: preferenceRaw) ?? .automatic }
 
@@ -61,6 +62,12 @@ struct ContentView: View {
         .ignoresSafeArea(.keyboard)
         .ignoresSafeArea(.container, edges: fillScreen ? .all : [])
         .background(Color.black.ignoresSafeArea())
+        .overlay {
+            // While a code is showing: always before the first Mac pairs, or when asked for.
+            if model.pairRequested || (!model.isConnected && model.pairing.state != .closed) {
+                PairingCard()
+            }
+        }
         .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) { controls }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -70,6 +77,16 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This is the name your Mac shows in its list of phones.")
+        }
+        .alert("Forget \(forgetting?.name ?? "this Mac")?", isPresented: Binding(get: { forgetting != nil },
+                                                                              set: { if !$0 { forgetting = nil } })) {
+            Button("Forget", role: .destructive) {
+                if let mac = forgetting { model.forget(mac) }
+                forgetting = nil
+            }
+            Button("Cancel", role: .cancel) { forgetting = nil }
+        } message: {
+            Text("It won't be able to connect until you pair it again with a new code.")
         }
     }
 
@@ -98,6 +115,8 @@ struct ContentView: View {
                 .font(.headline)
             Text(model.isConnected
                  ? "Use the Screenshare menu on your Mac's menu bar."
+                 : model.pairedMacs.isEmpty
+                 ? "Open Screenshare on your Mac and pair with “\(model.deviceName)”."
                  : "Open Screenshare on your Mac and connect to “\(model.deviceName)”.")
                 .font(.callout)
                 .multilineTextAlignment(.center)
@@ -133,6 +152,25 @@ struct ContentView: View {
             } label: {
                 Label("Rename this phone…", systemImage: "pencil")
             }
+            Button {
+                model.pairNewMac()
+            } label: {
+                Label("Pair a new Mac…", systemImage: "plus.rectangle.on.rectangle")
+            }
+            if !model.pairedMacs.isEmpty {
+                Menu {
+                    ForEach(model.pairedMacs, id: \.id) { mac in
+                        Button(role: .destructive) {
+                            forgetting = mac
+                        } label: {
+                            Label(model.connectedMac?.id == mac.id ? "Forget this Mac (\(mac.name))" : "Forget \(mac.name)",
+                                  systemImage: "xmark.circle")
+                        }
+                    }
+                } label: {
+                    Label("Paired Macs", systemImage: "laptopcomputer")
+                }
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .semibold))
@@ -141,6 +179,39 @@ struct ContentView: View {
                 .opacity(fillScreen ? 0.15 : 0.7)
         }
         .padding(10)
+    }
+}
+
+/// The pairing code to type on the Mac, or how long until a new one after too many wrong codes.
+private struct PairingCard: View {
+    @EnvironmentObject private var model: ReceiverModel
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "lock.laptopcomputer").font(.system(size: 36, weight: .light))
+            switch model.pairing.state {
+            case .open(let offer):
+                Text("Pair with your Mac").font(.headline)
+                Text(PairingCode.display(offer.code))
+                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                    .accessibilityLabel(offer.code.map(String.init).joined(separator: " "))
+                Text("In Screenshare on your Mac, choose “\(model.deviceName)” and type this code.")
+                    .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+            case .lockedOut(let until):
+                Text("Too many wrong codes").font(.headline)
+                Text("A new code appears in \(Text(until, style: .relative)).")
+                    .font(.callout).multilineTextAlignment(.center).foregroundStyle(.secondary)
+            case .closed:
+                ProgressView()
+            }
+            if model.pairRequested {
+                Button("Cancel") { model.cancelPairing() }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 340)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .padding(24)
     }
 }
 

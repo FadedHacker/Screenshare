@@ -18,6 +18,9 @@ struct SenderApp: App {
 
 struct SenderMenu: View {
     @EnvironmentObject private var model: SenderModel
+    /// The unpaired phone whose code is being typed.
+    @State private var pairingWith: String?
+    @State private var code = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -87,19 +90,7 @@ struct SenderMenu: View {
                 }
             }
             ForEach(model.phones) { phone in
-                HStack {
-                    Image(systemName: "iphone")
-                    Text(phone.name)
-                    Spacer()
-                    if model.connectingName == phone.name {
-                        ProgressView().controlSize(.small)
-                        Text("Connecting…").foregroundStyle(.secondary)
-                        Button("Cancel") { model.cancelConnect() }
-                    } else {
-                        Button("Connect") { model.connect(phone) }
-                            .disabled(model.isConnecting)
-                    }
-                }
+                phoneRow(phone)
             }
             // A phone that vanished from the list while connecting can still be cancelled.
             if let name = model.connectingName, !model.phones.contains(where: { $0.name == name }) {
@@ -112,6 +103,69 @@ struct SenderMenu: View {
         }
     }
 
+    @ViewBuilder
+    private func phoneRow(_ phone: Phone) -> some View {
+        let paired = model.pairedPhone(phone)
+        HStack {
+            Image(systemName: paired != nil ? "iphone" : "iphone.slash")
+            Text(phone.name)
+            Spacer()
+            if model.connectingName == phone.name {
+                ProgressView().controlSize(.small)
+                Text(paired != nil ? "Connecting…" : "Pairing…").foregroundStyle(.secondary)
+                Button("Cancel") { model.cancelConnect() }
+            } else if let problem = model.incompatibility(phone) {
+                Text(problem).font(.caption).foregroundStyle(.secondary)
+            } else if paired != nil {
+                Button("Connect") { model.connect(phone) }
+                    .disabled(model.isConnecting)
+            } else if phone.advert?.pairingSalt != nil {
+                Button("Pair…") {
+                    pairingWith = phone.name
+                    code = ""
+                    model.errorMessage = nil
+                }
+                .disabled(model.isConnecting || pairingWith == phone.name)
+            } else {
+                Text("Not paired").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .contextMenu {
+            if let paired {
+                Button("Forget This Phone") { model.forget(phoneID: paired.id) }
+            }
+        }
+        if paired == nil, model.incompatibility(phone) == nil, model.connectingName != phone.name {
+            if pairingWith == phone.name, phone.advert?.pairingSalt != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Type the code shown on \(phone.name).").font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        TextField("123 456", text: $code)
+                            .font(.system(.title3, design: .monospaced))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 120)
+                            .onSubmit { submitCode(phone) }
+                        Button("Pair") { submitCode(phone) }
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(PairingCode.normalize(code) == nil)
+                        Button("Cancel") { pairingWith = nil }
+                    }
+                }
+                .padding(.leading, 24)
+            } else if phone.advert?.pairingSalt == nil {
+                Text("To pair, tap ••• › Pair a new Mac on the phone.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
+            }
+        }
+    }
+
+    private func submitCode(_ phone: Phone) {
+        guard PairingCode.normalize(code) != nil else { return }
+        model.pair(phone, code: code)
+        code = ""
+        pairingWith = nil
+    }
+
     private func connected(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -120,6 +174,14 @@ struct SenderMenu: View {
                 Text(postureLabel).foregroundStyle(.secondary)
                 Spacer()
                 Button("Disconnect") { model.disconnect() }
+            }
+            if let id = model.currentPhoneID {
+                HStack {
+                    Image(systemName: "lock.fill").foregroundStyle(.secondary)
+                    Text("Paired · encrypted").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Forget This Phone") { model.forget(phoneID: id) }.font(.caption)
+                }
             }
 
             ForEach(model.panes, id: \.id) { pane in
