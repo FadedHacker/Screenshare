@@ -1,8 +1,20 @@
 #if canImport(Network)
 import Foundation
 import Network
+import Security
 
-/// One TCP link between sender and receiver, carrying framed `Packet`s.
+/// A TLS pre-shared key and the identity it goes by in the handshake.
+public struct PreSharedKey: Equatable, Sendable {
+    public var key: Data
+    public var identity: String
+
+    public init(key: Data, identity: String) {
+        self.key = key
+        self.identity = identity
+    }
+}
+
+/// One TLS-over-TCP link between sender and receiver, carrying framed `Packet`s.
 /// All callbacks run on `queue`.
 public final class PeerConnection: @unchecked Sendable {
     public enum State: Equatable {
@@ -22,6 +34,14 @@ public final class PeerConnection: @unchecked Sendable {
 
     /// Why the link failed or is stuck, if the system said; read on `queue` (e.g. in `onState`).
     public private(set) var failure: String?
+    /// The TLS error, if the handshake (or a record) failed. With a pre-shared key this usually
+    /// means the two sides had different keys: a wrong pairing code, or a forgotten pairing.
+    public private(set) var tlsFailure: OSStatus?
+    /// True once the TLS handshake finished. Read on `queue`.
+    public private(set) var wasReady = false
+    /// Set by the owner (on `queue`) once the peer has authenticated, so video can be let through
+    /// without hopping to the main thread.
+    public var isAuthenticated = false
 
     /// How long a link may stay not viable (Wi-Fi gone, peer out of range) before it's dropped.
     public static let viabilityGrace: TimeInterval = 4
@@ -29,7 +49,39 @@ public final class PeerConnection: @unchecked Sendable {
     /// Above this many unsent bytes the link is backed up, and the sender should skip frames.
     public static let congestionLimit = 3 << 20
 
-    public static func parameters() -> NWParameters {
+    /// errSSLUnknownPSKIdentity: the client offered a key the server doesn't have (e.g. the phone forgot this Mac).
+    public static let unknownIdentityStatus: OSStatus = -9864
+
+    /// TLS with pre-shared keys, for the phone's listener (all keys it accepts) and the Mac's
+    /// connection (the one key it's using).
+    ///
+    /// Network.framework only negotiates an external PSK over TLS 1.2 PSK cipher suites (a TLS 1.3
+    /// PSK-only handshake fails), so this pins TLS 1.2 and `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`
+    /// (RFC 5489 / RFC 7905). The ephemeral ECDH gives forward secrecy, and means someone who only
+    /// listens can't test pairing-code guesses against the recorded handshake.
+    public static func parameters(keys: [PreSharedKey]) -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        let sec = tls.securityProtocolOptions
+        for psk in keys {
+            sec_protocol_options_add_pre_shared_key(sec, dispatchData(psk.key), dispatchData(Data(psk.identity.utf8)))
+        }
+        sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
+        sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv12)
+        if let suite = tls_ciphersuite_t(rawValue: UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256)) {
+            sec_protocol_options_append_tls_ciphersuite(sec, suite)
+        }
+        sec_protocol_options_set_tls_tickets_enabled(sec, false)
+        return parameters(tls: tls)
+    }
+
+    /// For browsing only: no connection is made with these.
+    public static func browseParameters() -> NWParameters { parameters(tls: nil) }
+
+    private static func dispatchData(_ data: Data) -> __DispatchData {
+        data.withUnsafeBytes { DispatchData(bytes: $0) } as __DispatchData
+    }
+
+    private static func parameters(tls: NWProtocolTLS.Options?) -> NWParameters {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -41,15 +93,15 @@ public final class PeerConnection: @unchecked Sendable {
         tcp.connectionTimeout = Int(LinkState.connectTimeout)
         // Drop the link if sent data goes unacknowledged this long.
         tcp.connectionDropTime = 10
-        let params = NWParameters(tls: nil, tcp: tcp)
+        let params = NWParameters(tls: tls, tcp: tcp)
         // Lets the Mac and phone talk directly over AWDL when they aren't on the same Wi-Fi.
         params.includePeerToPeer = true
         params.serviceClass = .interactiveVideo
         return params
     }
 
-    public convenience init(endpoint: NWEndpoint, queue: DispatchQueue) {
-        self.init(connection: NWConnection(to: endpoint, using: Self.parameters()), queue: queue)
+    public convenience init(endpoint: NWEndpoint, key: PreSharedKey, queue: DispatchQueue) {
+        self.init(connection: NWConnection(to: endpoint, using: Self.parameters(keys: [key])), queue: queue)
     }
 
     public init(connection: NWConnection, queue: DispatchQueue) {
@@ -62,10 +114,14 @@ public final class PeerConnection: @unchecked Sendable {
             guard let self else { return }
             switch state {
             case .ready:
+                self.wasReady = true
                 self.onState?(.ready)
                 self.receive()
             case .failed(let error):
                 self.failure = error.localizedDescription
+                if case .tls(let status) = error { self.tlsFailure = status }
+                // Cancel so the other side hears about it now rather than at its own timeout.
+                self.connection.cancel()
                 self.finish()
             case .cancelled:
                 self.finish()
@@ -73,6 +129,7 @@ public final class PeerConnection: @unchecked Sendable {
                 // Usually a peer that went away; don't sit retrying forever. The caller's connect
                 // timeout ends every other kind of wait.
                 self.failure = error.localizedDescription
+                if case .tls(let status) = error { self.tlsFailure = status }
                 if Self.isFatalWait(error) { self.connection.cancel() }
             default:
                 break
@@ -93,13 +150,24 @@ public final class PeerConnection: @unchecked Sendable {
         connection.start(queue: queue)
     }
 
-    /// Waits that won't fix themselves: the peer refused, or this app isn't allowed on the local network.
+    /// Waits that won't fix themselves: the peer refused, this app isn't allowed on the local
+    /// network, or the TLS handshake failed (the keys didn't match; retrying won't change that).
     static func isFatalWait(_ error: NWError) -> Bool {
         switch error {
         case .posix(let code): return code == .ECONNREFUSED
         case .dns(let code): return code == -65570 // kDNSServiceErr_PolicyDenied: local network access denied
+        case .tls: return true
         default: return false
         }
+    }
+
+    /// This connection's TLS exporter value (RFC 5705) for `PairingCrypto.exporterLabel`. Both ends
+    /// get the same bytes, and no other connection does. Call on `queue` once ready.
+    public func exporter() -> Data? {
+        guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else { return nil }
+        let label = PairingCrypto.exporterLabel
+        let secret = label.withCString { sec_protocol_metadata_create_secret(metadata.securityProtocolMetadata, label.utf8.count, $0, 32) }
+        return secret.map { Data($0 as DispatchData) }
     }
 
     public func close() {

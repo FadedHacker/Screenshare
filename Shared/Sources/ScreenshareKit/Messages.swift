@@ -1,7 +1,8 @@
 import Foundation
 
 /// Bump when the wire format changes. 3: `scroll` can carry the finger position.
-public let protocolVersion = 3
+/// 4: TLS-PSK on every connection, pairing with a code, and the `auth`/`paired` messages (see Framing.swift).
+public let protocolVersion = 4
 public let bonjourServiceType = "_screenshare._tcp"
 
 /// How the phone's screen is divided. `split` shows two windows, one per half of an unfolded
@@ -97,8 +98,29 @@ public struct InputEvent: Codable, Equatable, Sendable {
     }
 }
 
+/// Sender → receiver, the first message on every connection: which Mac this is, and proof that it
+/// holds the key for this connection (see `PairingCrypto.proof`). `pairing` says the key is the
+/// one-time pairing key rather than this Mac's long-term key.
+public struct Auth: Codable, Equatable, Sendable {
+    public var macID: String
+    public var macName: String
+    public var pairing: Bool
+    public var proof: Data
+
+    public init(macID: String, macName: String, pairing: Bool, proof: Data) {
+        self.macID = macID
+        self.macName = macName
+        self.pairing = pairing
+        self.proof = proof
+    }
+}
+
 public enum ControlMessage: Codable, Equatable, Sendable {
-    /// Receiver → sender, first message on a connection.
+    /// Sender → receiver, first message on a connection.
+    case auth(Auth)
+    /// Receiver → sender, answering a pairing `auth`: the long-term key for this Mac from now on.
+    case paired(phoneID: String, phoneName: String, key: Data)
+    /// Receiver → sender, once the sender is authenticated.
     case hello(Hello)
     /// Receiver → sender, whenever the phone folds, unfolds or rotates.
     case layout(posture: Posture, panes: [PaneInfo])
