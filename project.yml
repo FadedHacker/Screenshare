@@ -81,5 +81,6 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Screenshare lets your Mac find this phone so it can show your windows here.
         NSBonjourServices: [_screenshare._tcp]
-        # Export compliance: the app uses no encryption today (see "Pre-launch" in the studio's build notes).
+        # Export compliance: the only encryption is TLS from Apple's Network/Security frameworks (pairing,
+        # protocol 4). Re-check this answer in App Store Connect before submitting.
         ITSAppUsesNonExemptEncryption: false
