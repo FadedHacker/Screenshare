@@ -30,6 +30,8 @@ struct ContentView: View {
     /// Edge to edge, under the camera cutout and rounded corners, with the menu button faded.
     @AppStorage("fillScreen") private var fillScreen = false
     @State private var keyboardUp = false
+    /// How much of the screen's bottom the system keyboard covers (0 when it's hidden).
+    @State private var keyboardHeight: CGFloat = 0
     @State private var renaming = false
     @State private var forgetting: PairedPeer?
 
@@ -72,7 +74,23 @@ struct ContentView: View {
                 PairingCard()
             }
         }
-        .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) { controls }
+        .overlay(alignment: .bottom) {
+            // While typing with the system keyboard, the app switcher sits right on top of it, for
+            // the side being typed into. (Laptop mode has its own, above its keyboard.)
+            if keyboardUp, preference != .laptop {
+                AppSwitcherBar(paneID: model.focusedPane)
+                    .frame(height: 48)
+                    .padding(.bottom, keyboardHeight)
+                    .ignoresSafeArea(.all, edges: .bottom)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            keyboardHeight = Self.keyboardCover(note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardHeight = 0
+        }
+        .overlay(alignment: preference == .laptop || keyboardUp ? .topTrailing : .bottomTrailing) { controls }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $renaming) {
@@ -96,12 +114,22 @@ struct ContentView: View {
         }
     }
 
+    /// How many points of the screen's bottom edge a keyboard frame notification says are covered.
+    private static func keyboardCover(_ note: Notification) -> CGFloat {
+        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              let screen = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.screen }).first
+        else { return 0 }
+        return max(0, screen.bounds.maxY - end.minY)
+    }
+
     @ViewBuilder
     private func pane(_ id: Int) -> some View {
         ZStack(alignment: .top) {
             PaneVideo(renderer: model.renderers[id]) { model.send($0, pane: id) }
             if let title = model.titles[id] {
                 TitleChip(title: title)
+            } else if model.isConnected {
+                WindowPicker(paneID: id)
             } else {
                 waiting(id)
             }
@@ -123,7 +151,7 @@ struct ContentView: View {
                  ? "Use the Screenshare menu on your Mac's menu bar."
                  : model.pairedMacs.isEmpty
                  ? "Open Screenshare on your Mac and pair with “\(DeviceNaming.isolated(model.deviceName))”."
-                 : "Open Screenshare on your Mac and connect to “\(DeviceNaming.isolated(model.deviceName))”.")
+                 : "Keep Screenshare running on your Mac. It connects to this phone by itself.")
                 .font(.callout)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -131,6 +159,31 @@ struct ContentView: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
+    }
+
+    /// Picks which Mac window each pane shows, from the phone.
+    private var windowMenu: some View {
+        Menu {
+            let panes = model.paneIDs
+            ForEach(panes, id: \.self) { pane in
+                Section(panes.count > 1 ? (pane == 0 ? "First side" : "Second side") : "") {
+                    ForEach(model.windowList, id: \.id) { window in
+                        let label = WindowSwitcher.label(for: window, in: model.windowList)
+                        Button {
+                            model.showWindow(window.id, on: pane)
+                        } label: {
+                            if window.pane == pane {
+                                Label(label.title.map { "\(label.app) — \($0)" } ?? label.app, systemImage: "checkmark")
+                            } else {
+                                Text(label.title.map { "\(label.app) — \($0)" } ?? label.app)
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Window", systemImage: "macwindow.on.rectangle")
+        }
     }
 
     private var controls: some View {
@@ -141,6 +194,9 @@ struct ContentView: View {
                 Label("Two windows", systemImage: "rectangle.split.2x1.fill").tag(LayoutPreference.split.rawValue)
                 Label("Span when unfolded", systemImage: "arrow.left.and.right.square").tag(LayoutPreference.span.rawValue)
                 Label("Laptop (keyboard below)", systemImage: "laptopcomputer").tag(LayoutPreference.laptop.rawValue)
+            }
+            if model.isConnected, !model.windowList.isEmpty {
+                windowMenu
             }
             Toggle(isOn: $fillScreen) {
                 Label("Fill screen", systemImage: "arrow.up.left.and.arrow.down.right")

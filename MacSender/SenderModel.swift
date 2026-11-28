@@ -119,6 +119,10 @@ final class SenderModel: ObservableObject {
     private var sentWindowList: [SharedWindow]?
     private var sentIcons: Set<String> = []
     private var windowListQueued = false
+    /// Paired phones this Mac already tried connecting to on its own since they showed up. A phone
+    /// leaves the set when it disappears (its app closed or went to the background), so opening
+    /// Screenshare on it connects again; Disconnect also adds it, so it stays disconnected until then.
+    private var autoConnectTried: Set<String> = []
     private var windowRefreshTask: Task<Void, Never>?
     /// How often the window list is refreshed while a phone is connected.
     private static let windowRefreshInterval: Duration = .seconds(3)
@@ -433,6 +437,7 @@ final class SenderModel: ObservableObject {
     /// The user is done: close the link and forget about reconnecting.
     func disconnect() {
         if pairingState != nil { rejectPairing(mismatch: false) }
+        for id in [currentPhoneID, link.peer, reconnect?.phoneID].compactMap({ $0 }) { autoConnectTried.insert(id) }
         reconnect = nil
         reconnectTask?.cancel()
         closeCurrent(notify: true)
@@ -525,6 +530,7 @@ final class SenderModel: ObservableObject {
         panes = []
         resetSwitcher()
         scheduleReconnect()
+        autoConnect()
     }
 
     private func checkTimeout(_ token: Int) {
@@ -583,6 +589,9 @@ final class SenderModel: ObservableObject {
         phoneFirstSeen = phoneFirstSeen.filter { keys.contains($0.key) }
         for key in appeared where phoneFirstSeen[key] == nil { phoneFirstSeen[key] = now }
         phones = found
+        // Forget auto-connect attempts for phones that went away, so they connect again when they're back.
+        let present = Set(found.compactMap(\.phoneID))
+        autoConnectTried.formIntersection(present)
         // The phone that dropped off is back (unlocked, back on Wi-Fi): reconnect right away.
         if var r = reconnect, appeared.contains(r.phoneID), link.phase == .idle, let phone = reconnectTarget(r) {
             r.backoff.reset()
@@ -590,6 +599,23 @@ final class SenderModel: ObservableObject {
             reconnect = r
             reconnectTask?.cancel()
             open(phone)
+            return
+        }
+        autoConnect()
+    }
+
+    /// Connects on its own to a paired phone that's nearby, once per time it shows up, so the
+    /// phone is all you need: open Screenshare on it and pick a window there.
+    private func autoConnect() {
+        guard link.phase == .idle, connection == nil, reconnect == nil, pairingState == nil else { return }
+        for peer in pairedPhones where !autoConnectTried.contains(peer.id) {
+            // By paired phone ID only, the same way reconnects pick their phone (never by name).
+            guard let index = NearbyList.reconnectTarget(candidates(phones), phoneID: peer.id, paired: pairedNames) else { continue }
+            let phone = phones[index]
+            guard incompatibility(phone) == nil else { continue }
+            autoConnectTried.insert(peer.id)
+            open(phone)
+            return
         }
     }
 

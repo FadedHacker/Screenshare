@@ -49,7 +49,7 @@ final class ReceiverModel: ObservableObject {
     /// Between `start()` and `stop()` (the app is in the foreground).
     private var running = false
     private var posture: Posture = .single
-    private var panes: [PaneInfo] = []
+    @Published private(set) var panes: [PaneInfo] = []
     private var listenerBackoff = Backoff(initial: 0.5, maximum: 30)
     private var restartTask: Task<Void, Never>?
 
@@ -518,6 +518,9 @@ final class ReceiverModel: ObservableObject {
         focusedPane = pane
         send(.input(InputEvent(paneID: pane, kind: input)))
     }
+
+    /// The panes the phone is showing now.
+    var paneIDs: [Int] { panes.map(\.id) }
 
     /// Asks the Mac for a fresh window list (the app bar came on screen).
     func requestWindowList() {

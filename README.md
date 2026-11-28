@@ -86,9 +86,11 @@ open Screenshare.xcodeproj
 3. Run **MacSender**. It lives in the menu bar (phone icon). Allow **Screen Recording** and
    **Accessibility** from its menu, then quit and reopen it so macOS applies them.
 4. Click **Pair…** next to your phone. Check that both screens show the same code and tap **Match**
-   on both. After that, **Connect** is enough.
+   on both. After that the Mac connects by itself whenever Screenshare is open on the phone (until
+   you click **Disconnect**, which holds until the phone app closes or goes to the background).
    To pair another Mac later, tap ••• › **Pair a new Mac** on the phone.
-5. Choose a window for each side.
+5. On the phone, tap a window for each side. Change it any time with ••• › **Window**, or with the
+   row of app buttons above the keyboard (the system keyboard, or Laptop's own).
 
 Run the shared package's tests with `swift test --package-path Shared`.
 
