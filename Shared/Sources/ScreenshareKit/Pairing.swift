@@ -658,10 +658,10 @@ public struct SenderGate: Equatable, Sendable {
         case (.established, _): break
         }
         switch message {
-        case .layout, .input, .requestKeyframe, .requestWindowList, .showWindow: return .accept
+        case .layout, .input, .requestKeyframe, .requestWindowList, .showWindow, .requestApps, .launchApp: return .accept
         case .hello: return .close
         case .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject, .streamStarted, .streamStopped,
-             .windowList, .appIcon: return .close
+             .windowList, .appIcon, .appCatalog: return .close
         }
     }
 }
@@ -723,7 +723,7 @@ public struct ReceiverGate: Equatable, Sendable {
             }
         case .authenticated:
             switch message {
-            case .streamStarted, .streamStopped, .windowList, .appIcon: return .accept
+            case .streamStarted, .streamStopped, .windowList, .appIcon, .appCatalog: return .accept
             default: return .close
             }
         }

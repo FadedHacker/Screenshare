@@ -2,38 +2,52 @@ import ScreenshareKit
 import SwiftUI
 import UIKit
 
-/// Laptop posture: the strip between the window and the keyboard, with a button for each Mac
-/// window. Tapping one shows it above and brings it to the front on the Mac, so typing goes to it.
+/// The row of Mac windows between the window and a keyboard (Laptop's own, or the system keyboard
+/// while typing). Tapping one shows it above and brings it to the front on the Mac, so typing goes
+/// to it. The row fills whatever height it's given: short, it's a strip of pills; taller, the
+/// buttons grow into tiles with the window's title under the app's name.
 struct AppSwitcherBar: View {
     @EnvironmentObject private var model: ReceiverModel
-    /// The pane the chosen window goes on (the laptop's one window).
+    /// The pane the chosen window goes on.
     let paneID: Int
+    /// Opens the list of apps to launch (the + button at the end of the row).
+    var onOpenApp: (() -> Void)?
+    /// Shown at the right end, outside the scrolling row (the ••• menu while typing).
+    var menu: AnyView?
 
     private let haptics = UISelectionFeedbackGenerator()
 
     var body: some View {
         GeometryReader { geo in
-            let buttonHeight = max(28, geo.size.height - 10)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        if model.windowList.isEmpty {
-                            Text(model.isConnected ? "Windows open on your Mac show up here" : "Not connected to your Mac")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
+            let height = min(max(28, geo.size.height - 14), 64)
+            HStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            if model.windowList.isEmpty {
+                                Text(model.isConnected ? "Windows open on your Mac show up here" : "Not connected to your Mac")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                            }
+                            ForEach(model.windowList, id: \.id) { window in
+                                button(window, height: height)
+                                    .id(window.id)
+                            }
+                            if model.isConnected, let onOpenApp {
+                                openButton(height: height, action: onOpenApp)
+                            }
                         }
-                        ForEach(model.windowList, id: \.id) { window in
-                            button(window, height: buttonHeight)
-                                .id(window.id)
-                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: geo.size.height)
                     }
-                    .padding(.horizontal, 8)
-                    .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .leading)
+                    .onChange(of: shownID) { _, id in
+                        guard let id else { return }
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+                    }
                 }
-                .onChange(of: shownID) { _, id in
-                    guard let id else { return }
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+                if let menu {
+                    menu.frame(maxHeight: .infinity)
                 }
             }
         }
@@ -53,39 +67,64 @@ struct AppSwitcherBar: View {
     /// The window on this pane right now.
     private var shownID: UInt32? { model.windowList.first { $0.pane == paneID }?.id }
 
+    /// Tall enough for the window's title under the app's name.
+    private static func isTile(_ height: CGFloat) -> Bool { height >= 44 }
+
     private func button(_ window: SharedWindow, height: CGFloat) -> some View {
         let label = WindowSwitcher.label(for: window, in: model.windowList)
         let selected = window.pane == paneID
+        let tile = Self.isTile(height)
+        // Tiles show the title for every window (like "Finder · Downloads"); pills only when an app has several.
+        let subtitle = tile ? (window.title.isEmpty || window.title == window.app ? nil : window.title) : label.title
+        let shape = RoundedRectangle(cornerRadius: tile ? 14 : height / 2, style: .continuous)
         return Button {
             guard !selected else { return }
             haptics.selectionChanged()
             model.showWindow(window.id, on: paneID)
         } label: {
-            HStack(spacing: 6) {
-                AppIcon(appID: window.appID, size: height - 8)
-                VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: tile ? 10 : 6) {
+                AppIcon(appID: window.appID, size: tile ? min(40, height - 16) : height - 8)
+                VStack(alignment: .leading, spacing: 1) {
                     Text(label.app)
-                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    if let title = label.title {
-                        Text(title)
-                            .font(.system(size: 10))
+                        .font(.system(size: tile ? 16 : 13, weight: selected ? .semibold : .medium))
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: tile ? 12 : 10))
                             .foregroundStyle(.secondary)
                     }
                 }
                 .lineLimit(1)
-                .frame(maxWidth: 150, alignment: .leading)
+                .frame(maxWidth: tile ? 170 : 150, alignment: .leading)
             }
-            .padding(.leading, 4)
-            .padding(.trailing, 10)
+            .padding(.leading, tile ? 10 : 4)
+            .padding(.trailing, tile ? 14 : 10)
             .frame(height: height)
-            .background(selected ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.08), in: Capsule())
-            .overlay(Capsule().stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1))
-            .contentShape(Capsule())
+            .background(selected ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.08), in: shape)
+            .overlay(shape.stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5))
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label.title.map { "\(label.app), \($0)" } ?? label.app)
+        .accessibilityLabel(subtitle.map { "\(label.app), \($0)" } ?? label.app)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint(selected ? "" : "Shows this window and brings it to the front on your Mac.")
+    }
+
+    private func openButton(height: CGFloat, action: @escaping () -> Void) -> some View {
+        let tile = Self.isTile(height)
+        let shape = RoundedRectangle(cornerRadius: tile ? 14 : height / 2, style: .continuous)
+        return Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "plus").font(.system(size: tile ? 18 : 14, weight: .semibold))
+                if tile { Text("Open app").font(.system(size: 15, weight: .medium)) }
+            }
+            .padding(.horizontal, tile ? 16 : 12)
+            .frame(height: height)
+            .foregroundStyle(.secondary)
+            .overlay(shape.strokeBorder(Color.white.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open an app on your Mac")
     }
 }
 
@@ -103,8 +142,8 @@ struct AppIcon: View {
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
         } else {
-            Image(systemName: "macwindow")
-                .font(.system(size: size * 0.55))
+            Image(systemName: "app.dashed")
+                .font(.system(size: size * 0.6))
                 .frame(width: size, height: size)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
@@ -116,6 +155,7 @@ struct AppIcon: View {
 struct WindowPicker: View {
     @EnvironmentObject private var model: ReceiverModel
     let paneID: Int
+    var onOpenApp: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 10) {
@@ -127,6 +167,18 @@ struct WindowPicker: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: 8)], spacing: 8) {
                         ForEach(model.windowList, id: \.id) { window in
                             tile(window)
+                        }
+                        if let onOpenApp {
+                            Button(action: onOpenApp) {
+                                Label("Open app", systemImage: "plus")
+                                    .font(.callout.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .padding(10)
+                                    .foregroundStyle(.secondary)
+                                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -162,5 +214,66 @@ struct WindowPicker: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(window.title.isEmpty ? label.app : "\(label.app), \(window.title)")
+    }
+}
+
+/// The Mac's installed apps, searchable. Tapping one opens it on the Mac and shows its window here.
+struct OpenAppSheet: View {
+    @EnvironmentObject private var model: ReceiverModel
+    @Environment(\.dismiss) private var dismiss
+    let paneID: Int
+    @State private var query = ""
+
+    private var results: [LaunchableApp] { WindowSwitcher.search(model.apps, query: query) }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if model.apps.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text(model.isConnected ? "Getting the apps on your Mac…" : "Not connected to your Mac")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if results.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92, maximum: 120), spacing: 12)], spacing: 16) {
+                            ForEach(results, id: \.appID) { app in
+                                Button {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    model.launchApp(app.appID, on: paneID)
+                                    dismiss()
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        AppIcon(appID: app.appID, size: 52)
+                                        Text(app.name)
+                                            .font(.caption)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.center)
+                                            .frame(height: 30, alignment: .top)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Open \(app.name)")
+                            }
+                        }
+                        .padding()
+                    }
+                }
+            }
+            .navigationTitle("Open an app")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search apps on your Mac")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .onAppear { model.requestApps() }
+        .preferredColorScheme(.dark)
     }
 }

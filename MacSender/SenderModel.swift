@@ -123,6 +123,8 @@ final class SenderModel: ObservableObject {
     /// leaves the set when it disappears (its app closed or went to the background), so opening
     /// Screenshare on it connects again; Disconnect also adds it, so it stays disconnected until then.
     private var autoConnectTried: Set<String> = []
+    /// The apps last listed to the phone (`appCatalog`), by bundle ID. Only these can be launched from it.
+    private var catalog: [String: URL] = [:]
     private var windowRefreshTask: Task<Void, Never>?
     /// How often the window list is refreshed while a phone is connected.
     private static let windowRefreshInterval: Duration = .seconds(3)
@@ -712,8 +714,14 @@ final class SenderModel: ObservableObject {
         case .showWindow(let paneID, let windowID):
             guard link.deviceName != nil else { return }
             showWindow(windowID, on: paneID)
+        case .requestApps:
+            guard link.deviceName != nil else { return }
+            sendCatalog()
+        case .launchApp(let paneID, let appID):
+            guard link.deviceName != nil else { return }
+            launch(appID, on: paneID, token: token)
         case .streamStarted, .streamStopped, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject,
-             .windowList, .appIcon:
+             .windowList, .appIcon, .appCatalog:
             break
         }
     }
@@ -763,6 +771,7 @@ final class SenderModel: ObservableObject {
         windowRefreshTask = nil
         sentWindowList = nil
         sentIcons = []
+        catalog = [:]
     }
 
     /// Sends the list soon (once, however many changes come in together), so a teardown that
@@ -796,7 +805,8 @@ final class SenderModel: ObservableObject {
             let id = Self.appID(w)
             guard !sentIcons.contains(id), sentIcons.count < WindowSwitcher.maxIcons else { continue }
             sentIcons.insert(id)
-            if let pid = w.owningApplication?.processID, let png = Self.iconPNG(pid: pid) { icons.append((id, png)) }
+            if let pid = w.owningApplication?.processID, let icon = NSRunningApplication(processIdentifier: pid)?.icon,
+               let png = Self.iconPNG(icon) { icons.append((id, png)) }
         }
         netQueue.async {
             for (id, png) in icons { connection.send(.control(.appIcon(appID: id, png: png))) }
@@ -808,9 +818,88 @@ final class SenderModel: ObservableObject {
         window.owningApplication?.bundleIdentifier ?? "pid.\(window.owningApplication?.processID ?? 0)"
     }
 
-    /// The app's icon as a small square PNG, or nil if it's too big to send.
-    private static func iconPNG(pid: pid_t) -> Data? {
-        guard let icon = NSRunningApplication(processIdentifier: pid)?.icon else { return nil }
+    // MARK: - Opening apps (phone)
+
+    /// Where installed apps are looked for (one level deep, plus Utilities).
+    private static var applicationFolders: [URL] {
+        let fm = FileManager.default
+        var roots = fm.urls(for: .applicationDirectory, in: .localDomainMask)
+            + fm.urls(for: .applicationDirectory, in: .userDomainMask)
+        roots.append(URL(fileURLWithPath: "/System/Applications"))
+        return roots.flatMap { [$0, $0.appendingPathComponent("Utilities")] }
+    }
+
+    /// The apps installed on this Mac: bundle ID, name and location, sorted by name.
+    private static func installedApps() -> [(app: LaunchableApp, url: URL)] {
+        let fm = FileManager.default
+        let me = Bundle.main.bundleIdentifier
+        var seen = Set<String>()
+        var found: [(app: LaunchableApp, url: URL)] = []
+        for folder in applicationFolders {
+            guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+            for url in items where url.pathExtension == "app" {
+                guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, id != me, !seen.contains(id) else { continue }
+                seen.insert(id)
+                let name = fm.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+                found.append((LaunchableApp(appID: id, name: name), url))
+            }
+        }
+        return Array(found.sorted { $0.app.name.localizedStandardCompare($1.app.name) == .orderedAscending }
+            .prefix(WindowSwitcher.maxApps))
+    }
+
+    /// Sends the installed apps, with icons the phone doesn't have yet.
+    private func sendCatalog() {
+        guard let connection else { return }
+        let apps = Self.installedApps()
+        catalog = Dictionary(apps.map { ($0.app.appID, $0.url) }, uniquingKeysWith: { a, _ in a })
+        var icons: [(String, Data)] = []
+        for (app, url) in apps where !sentIcons.contains(app.appID) && sentIcons.count < WindowSwitcher.maxIcons {
+            sentIcons.insert(app.appID)
+            if let png = Self.iconPNG(NSWorkspace.shared.icon(forFile: url.path)) { icons.append((app.appID, png)) }
+        }
+        let list = apps.map(\.app)
+        netQueue.async {
+            for (id, png) in icons { connection.send(.control(.appIcon(appID: id, png: png))) }
+            connection.send(.control(.appCatalog(list)))
+        }
+    }
+
+    /// Opens an app from the catalog (or reopens it, so it makes a window if it has none), then
+    /// shows its window on the pane once one appears.
+    private func launch(_ appID: String, on paneID: Int, token: Int) {
+        guard let url = catalog[appID], panes.contains(where: { $0.id == paneID }) else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { [weak self] _, error in
+            Task { @MainActor in
+                guard let self, self.link.isCurrent(token) else { return }
+                if let error {
+                    self.errorMessage = "Couldn't open \(url.deletingPathExtension().lastPathComponent): \(error.localizedDescription)"
+                    return
+                }
+                await self.showFirstWindow(of: appID, on: paneID, token: token)
+            }
+        }
+    }
+
+    /// Waits up to 10 s for a window of the app, then shows it on the pane.
+    private func showFirstWindow(of appID: String, on paneID: Int, token: Int) async {
+        for _ in 0..<20 {
+            await refreshWindows()
+            guard link.isCurrent(token) else { return }
+            // The frontmost window of the app comes first in SCShareableContent's order, but the list
+            // is sorted for the phone; prefer the app's newest window (highest ID).
+            if let window = windows.filter({ Self.appID($0) == appID }).max(by: { $0.windowID < $1.windowID }) {
+                showWindow(window.windowID, on: paneID)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// An icon as a small square PNG, or nil if it's too big to send.
+    private static func iconPNG(_ icon: NSImage) -> Data? {
         let size = WindowSwitcher.iconPixels
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,

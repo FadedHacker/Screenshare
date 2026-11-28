@@ -1,6 +1,6 @@
 import Foundation
 
-// Wire format (protocol 6): [u32 big-endian length of everything after it][u8 type][payload].
+// Wire format (protocol 7): [u32 big-endian length of everything after it][u8 type][payload].
 // Control messages are JSON; video is binary so frames aren't inflated.
 //
 // Transport
@@ -60,6 +60,14 @@ import Foundation
 //    windowID)` to put a listed window on a pane. The Mac resizes it for the pane, restarts that
 //    pane's stream, and brings the window's app to the front so typing goes to it. An ID that isn't
 //    in the Mac's current list, or a pane the phone doesn't have, is ignored.
+//
+// Opening apps from the phone (protocol 7):
+//  - Phone → Mac: `requestApps`. Mac → phone: `appIcon`s for apps the phone hasn't got yet, then
+//    `appCatalog([LaunchableApp])`: the apps in the Mac's Applications folders, sorted by name (at
+//    most 400; the phone cleans names and drops repeats).
+//  - Phone → Mac: `launchApp(paneID, appID)`. Only an appID from the catalog the Mac sent is opened.
+//    The Mac opens (or reopens) the app, waits up to 10 s for one of its windows, shows it on the
+//    pane and brings it to the front, then sends a fresh `windowList`.
 //
 // Before `auth` checks out the phone ignores video and accepts nothing else (`ReceiverGate`); before
 // the TLS handshake with a long-term key the Mac accepts nothing at all (`SenderGate`): no input is

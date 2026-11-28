@@ -29,6 +29,29 @@ final class WindowSwitcherTests: XCTestCase {
         XCTAssertNil(WindowSwitcher.label(for: untitled, in: list + [untitled]).title)
     }
 
+    func testCatalogIsCleanedAndBounded() {
+        let apps = [LaunchableApp(appID: "com.apple.Safari", name: "Safari\u{202E}\n"),
+                    LaunchableApp(appID: "com.apple.Safari", name: "Again"),
+                    LaunchableApp(appID: "", name: "No ID"),
+                    LaunchableApp(appID: "x", name: "\u{0007}")]
+            + (0..<500).map { LaunchableApp(appID: "a\($0)", name: "App \($0)") }
+        let clean = WindowSwitcher.sanitize(apps)
+        XCTAssertEqual(clean.count, WindowSwitcher.maxApps)
+        XCTAssertEqual(clean[0].name, "Safari")
+        XCTAssertEqual(clean[1].appID, "a0", "repeats, empty IDs and empty names are dropped")
+    }
+
+    func testSearchMatchesWordsAndPutsPrefixesFirst() {
+        let apps = ["Calculator", "Safari", "Safari Technology Preview", "Activity Monitor", "Café Notes"]
+            .map { LaunchableApp(appID: $0, name: $0) }
+        XCTAssertEqual(WindowSwitcher.search(apps, query: "").count, 5)
+        XCTAssertEqual(WindowSwitcher.search(apps, query: "safari").map(\.name), ["Safari", "Safari Technology Preview"])
+        XCTAssertEqual(WindowSwitcher.search(apps, query: "tor").map(\.name), ["Calculator", "Activity Monitor"])
+        XCTAssertEqual(WindowSwitcher.search(apps, query: "mon act").map(\.name), ["Activity Monitor"])
+        XCTAssertEqual(WindowSwitcher.search(apps, query: "cafe").map(\.name), ["Café Notes"], "accents ignored")
+        XCTAssertEqual(WindowSwitcher.search(apps, query: "pre safari").map(\.name), ["Safari Technology Preview"])
+    }
+
     func testShowingMovesTheHighlight() {
         let list = [SharedWindow(id: 1, app: "A", appID: "a", title: "", pane: 0),
                     SharedWindow(id: 2, app: "B", appID: "b", title: ""),

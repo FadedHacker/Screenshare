@@ -15,6 +15,9 @@ final class FramingTests: XCTestCase {
         ])),
         .control(.appIcon(appID: "com.apple.Safari", png: Data([0x89, 0x50, 0x4e, 0x47]))),
         .control(.requestWindowList),
+        .control(.requestApps),
+        .control(.appCatalog([LaunchableApp(appID: "com.apple.Safari", name: "Safari")])),
+        .control(.launchApp(paneID: 0, appID: "com.apple.Safari")),
         .control(.showWindow(paneID: 0, windowID: 4_000_000_000)),
         .control(.input(InputEvent(paneID: 0, kind: .keyPress(key: "c", modifiers: [.command, .shift])))),
         .control(.input(InputEvent(paneID: 0, kind: .pointerDelta(dx: -3.5, dy: 2)))),
@@ -108,6 +111,26 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(layout.keyboard?.height ?? 0, 345 - bar.height, accuracy: 0.001)
         XCTAssertNil(PaneLayout.make(width: 800, height: 700, preference: .split).keyboard)
         XCTAssertNil(PaneLayout.make(width: 800, height: 700, preference: .split).appBar)
+    }
+
+    func testTypingLayoutFillsTheGapWithTheAppBar() throws {
+        // A keyboard covering the bottom 40%: the window keeps the top half and the bar reaches the keyboard.
+        let typing = PaneLayout.typing(width: 700, height: 1000, keyboardHeight: 400)
+        XCTAssertEqual(typing.frames.count, 1, "one window while typing")
+        XCTAssertEqual(typing.frames[0].height, 500)
+        XCTAssertNil(typing.keyboard)
+        let bar = try XCTUnwrap(typing.appBar)
+        XCTAssertEqual(bar.y, 500)
+        XCTAssertEqual(bar.y + bar.height, 600, "bar ends where the keyboard starts")
+
+        // A keyboard taller than half the screen: the window gives way so the bar still fits.
+        let tall = PaneLayout.typing(width: 700, height: 600, keyboardHeight: 400)
+        XCTAssertEqual(tall.frames[0].height, 200 - PaneLayout.appBarHeight.lowerBound)
+        XCTAssertEqual(try XCTUnwrap(tall.appBar).height, PaneLayout.appBarHeight.lowerBound)
+
+        // No keyboard height yet (or a hardware keyboard): the bar takes the bottom half.
+        XCTAssertEqual(try XCTUnwrap(PaneLayout.typing(width: 700, height: 1000, keyboardHeight: 0).appBar).height, 500)
+        XCTAssertEqual(PaneLayout.typing(width: 700, height: 1000, keyboardHeight: .nan).frames[0].height, 500)
     }
 
     func testAppBarHeightStaysUsable() throws {

@@ -85,6 +85,21 @@ public struct PaneLayout: Equatable, Sendable {
         }
     }
 
+    /// While typing with the system keyboard (any layout but laptop): one window on top, no taller
+    /// than the top half, and the app bar filling everything from under it down to the keyboard, so
+    /// no space is left empty. `keyboardHeight` is how much of the bottom the keyboard covers; the
+    /// window only gets shorter when the keyboard reaches past the bar's minimum height below the fold.
+    public static func typing(width: Double, height: Double, keyboardHeight: Double, hingeWidth: Double = 0) -> PaneLayout {
+        let keyboardTop = height - min(max(0, keyboardHeight.isFinite ? keyboardHeight : 0), height)
+        let half = (height - hingeWidth) / 2
+        let minBar = appBarHeight.lowerBound
+        let paneHeight = max(2, min(half, keyboardTop - minBar - hingeWidth))
+        let barY = paneHeight + hingeWidth
+        return PaneLayout(posture: .laptop,
+                          frames: [PaneFrame(id: 0, x: 0, y: 0, width: width, height: paneHeight)],
+                          appBar: PaneFrame(id: -2, x: 0, y: barY, width: width, height: max(minBar, keyboardTop - barY)))
+    }
+
     public func paneInfos(scale: Double, maxFPS: Int, fill: Bool = false) -> [PaneInfo] {
         frames.map { f in
             PaneInfo(

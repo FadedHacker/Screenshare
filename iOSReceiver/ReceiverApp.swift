@@ -30,16 +30,35 @@ struct ContentView: View {
     /// Edge to edge, under the camera cutout and rounded corners, with the menu button faded.
     @AppStorage("fillScreen") private var fillScreen = false
     @State private var keyboardUp = false
-    /// How much of the screen's bottom the system keyboard covers (0 when it's hidden).
-    @State private var keyboardHeight: CGFloat = 0
+    /// Where the system keyboard's top edge is, in window coordinates (nil while it's hidden).
+    @State private var keyboardTop: CGFloat?
+    /// The list of the Mac's apps to open is showing.
+    @State private var openingApp = false
+    /// The system keyboard was up when the app list opened, so it comes back after.
+    @State private var resumeTyping = false
     @State private var renaming = false
     @State private var forgetting: PairedPeer?
 
     private var preference: LayoutPreference { LayoutPreference(rawValue: preferenceRaw) ?? .automatic }
 
+    /// Typing with the system keyboard: one window on top and the app row down to the keyboard.
+    private var typing: Bool { keyboardUp && preference != .laptop }
+
+    /// Which pane a window or app chosen from the row or list goes on.
+    private var targetPane: Int { typing || preference == .laptop ? 0 : model.focusedPane }
+
+    private func openApp() {
+        resumeTyping = keyboardUp
+        openingApp = true
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let layout = PaneLayout.make(width: geo.size.width, height: geo.size.height, preference: preference)
+            let frame = geo.frame(in: .global)
+            let covered = keyboardTop.map { max(0, frame.maxY - $0) } ?? 0
+            let layout = typing
+                ? PaneLayout.typing(width: geo.size.width, height: geo.size.height, keyboardHeight: covered)
+                : PaneLayout.make(width: geo.size.width, height: geo.size.height, preference: preference)
             ZStack(alignment: .topLeading) {
                 ForEach(layout.frames, id: \.id) { frame in
                     pane(frame.id)
@@ -47,7 +66,8 @@ struct ContentView: View {
                         .offset(x: frame.x, y: frame.y)
                 }
                 if let bar = layout.appBar {
-                    AppSwitcherBar(paneID: 0)
+                    // While typing, the ••• menu lives at the row's right end, right above the keyboard.
+                    AppSwitcherBar(paneID: 0, onOpenApp: openApp, menu: typing ? AnyView(controls) : nil)
                         .frame(width: bar.width, height: bar.height)
                         .offset(x: bar.x, y: bar.y)
                 }
@@ -56,7 +76,8 @@ struct ContentView: View {
                         .frame(width: keyboard.width, height: keyboard.height)
                         .offset(x: keyboard.x, y: keyboard.y)
                 }
-                KeyCatcher(isActive: $keyboardUp) { model.sendKey($0) }
+                // Paused while the app list is open, so its search field keeps the keyboard.
+                KeyCatcher(isActive: Binding(get: { keyboardUp && !openingApp }, set: { keyboardUp = $0 })) { model.sendKey($0) }
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
             }
@@ -74,31 +95,26 @@ struct ContentView: View {
                 PairingCard()
             }
         }
-        .overlay(alignment: .bottom) {
-            // While typing with the system keyboard, the app switcher sits right on top of it, for
-            // the side being typed into. (Laptop mode has its own, above its keyboard.)
-            if keyboardUp, preference != .laptop {
-                AppSwitcherBar(paneID: model.focusedPane)
-                    .frame(height: 48)
-                    .padding(.bottom, keyboardHeight)
-                    .ignoresSafeArea(.all, edges: .bottom)
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            keyboardHeight = Self.keyboardCover(note)
+            if !openingApp { keyboardTop = Self.keyboardTop(note) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardHeight = 0
+            if !openingApp { keyboardTop = nil }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            // The system put the keyboard away (swipe down, hide key): drop the switcher with it.
-            keyboardUp = false
+            // The system put the keyboard away (swipe down, hide key): go back to the normal layout.
+            if !openingApp { keyboardUp = false }
         }
-        // Bottom right, lifted above the system keyboard and the app switcher while they're up.
+        // Bottom right (top right in Laptop); while typing it's at the end of the app row instead.
         .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) {
-            controls
-                .padding(.bottom, keyboardUp && preference != .laptop ? keyboardHeight + 48 : 0)
-                .ignoresSafeArea(.all, edges: keyboardUp && preference != .laptop ? .bottom : [])
+            if !typing { controls }
+        }
+        .sheet(isPresented: $openingApp, onDismiss: {
+            // Back to typing if that's where the list was opened from.
+            keyboardUp = resumeTyping || keyboardUp
+            resumeTyping = false
+        }) {
+            OpenAppSheet(paneID: targetPane)
         }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -123,12 +139,16 @@ struct ContentView: View {
         }
     }
 
-    /// How many points of the screen's bottom edge a keyboard frame notification says are covered.
-    private static func keyboardCover(_ note: Notification) -> CGFloat {
+    /// The keyboard's top edge in the key window's coordinates (SwiftUI's global space), or nil if it's
+    /// off screen. The notification gives the frame in screen coordinates, which on a phone with two
+    /// screens (or in a resized window) aren't the window's, so convert rather than subtract.
+    private static func keyboardTop(_ note: Notification) -> CGFloat? {
         guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-              let screen = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.screen }).first
-        else { return 0 }
-        return max(0, screen.bounds.maxY - end.minY)
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows).first(where: \.isKeyWindow)
+        else { return nil }
+        let local = window.convert(end, from: window.screen.coordinateSpace)
+        return local.minY < window.bounds.maxY - 1 ? local.minY : nil
     }
 
     @ViewBuilder
@@ -138,7 +158,10 @@ struct ContentView: View {
             if let title = model.titles[id] {
                 TitleChip(title: title)
             } else if model.isConnected {
-                WindowPicker(paneID: id)
+                WindowPicker(paneID: id) {
+                    model.focusedPane = id
+                    openApp()
+                }
             } else {
                 waiting(id)
             }
@@ -206,6 +229,11 @@ struct ContentView: View {
             }
             if model.isConnected, !model.windowList.isEmpty {
                 windowMenu
+            }
+            if model.isConnected {
+                Button(action: openApp) {
+                    Label("Open an app…", systemImage: "plus.app")
+                }
             }
             Toggle(isOn: $fillScreen) {
                 Label("Fill screen", systemImage: "arrow.up.left.and.arrow.down.right")

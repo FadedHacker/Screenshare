@@ -5,7 +5,8 @@ import Foundation
 /// 5: pairing by numeric comparison (X25519, commit-reveal, a 6-digit code shown on both screens) and
 /// the `pair*` messages; `paired` and `Auth.pairing` are gone (see Framing.swift).
 /// 6: switching windows from the phone: `windowList`, `appIcon`, `requestWindowList`, `showWindow`.
-public let protocolVersion = 6
+/// 7: opening apps from the phone: `requestApps`, `appCatalog`, `launchApp`.
+public let protocolVersion = 7
 public let bonjourServiceType = "_screenshare._tcp"
 
 /// How the phone's screen is divided. `split` shows two windows, one per half of an unfolded
@@ -165,6 +166,18 @@ public struct SharedWindow: Codable, Hashable, Sendable {
     }
 }
 
+/// An app installed on the Mac that the phone can open (see `ControlMessage.appCatalog`).
+public struct LaunchableApp: Codable, Hashable, Sendable {
+    /// Its bundle ID; `appIcon` and `launchApp` use it.
+    public var appID: String
+    public var name: String
+
+    public init(appID: String, name: String) {
+        self.appID = appID
+        self.name = name
+    }
+}
+
 public enum ControlMessage: Codable, Equatable, Sendable {
     /// Sender → receiver, first message on a connection to a paired phone.
     case auth(Auth)
@@ -199,13 +212,19 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     /// Receiver → sender: show this window (an ID from `windowList`) on this pane, and bring it to
     /// the front so typing goes to it.
     case showWindow(paneID: Int, windowID: UInt32)
+    /// Receiver → sender: send `appCatalog` (the user wants to open an app).
+    case requestApps
+    /// Sender → receiver: the apps installed on the Mac, sorted by name, with `appIcon`s for them.
+    case appCatalog([LaunchableApp])
+    /// Receiver → sender: open this app (an `appID` from `appCatalog`) and show its window on this pane.
+    case launchApp(paneID: Int, appID: String)
 
     /// One of the pairing messages.
     public var isPairing: Bool {
         switch self {
         case .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject: return true
         case .auth, .hello, .layout, .streamStarted, .streamStopped, .input, .requestKeyframe,
-             .windowList, .appIcon, .requestWindowList, .showWindow: return false
+             .windowList, .appIcon, .requestWindowList, .showWindow, .requestApps, .appCatalog, .launchApp: return false
         }
     }
 }

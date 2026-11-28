@@ -90,7 +90,10 @@ open Screenshare.xcodeproj
    you click **Disconnect**, which holds until the phone app closes or goes to the background).
    To pair another Mac later, tap ••• › **Pair a new Mac** on the phone.
 5. On the phone, tap a window for each side. Change it any time with ••• › **Window**, or with the
-   row of app buttons above the keyboard (the system keyboard, or Laptop's own).
+   row of app buttons above the keyboard. While the system keyboard is up there's one window on top
+   and the app row fills the space down to the keyboard, with ••• at its end. **+ Open app** (or
+   ••• › **Open an app…**) lists the Mac's installed apps with a search field; tapping one opens it on
+   the Mac and shows its window on the phone.
 
 Run the shared package's tests with `swift test --package-path Shared`.
 

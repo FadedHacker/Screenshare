@@ -32,6 +32,8 @@ final class ReceiverModel: ObservableObject {
     /// The Mac's windows the phone can switch to (laptop posture's app bar), and their apps' icons.
     @Published private(set) var windowList: [SharedWindow] = []
     @Published private(set) var appIcons: [String: UIImage] = [:]
+    /// Apps installed on the Mac that can be opened from here (after `requestApps`).
+    @Published private(set) var apps: [LaunchableApp] = []
 
     private let netQueue = DispatchQueue(label: "net", qos: .userInteractive)
     private let store = KeychainPairingStore(service: "com.gagemcgilvra.screenshare.pairing")
@@ -468,6 +470,7 @@ final class ReceiverModel: ObservableObject {
         titles = [:]
         windowList = []
         appIcons = [:]
+        apps = []
         UIApplication.shared.isIdleTimerDisabled = false
         clearRenderers()
     }
@@ -491,8 +494,10 @@ final class ReceiverModel: ObservableObject {
                   max(image.size.width * image.scale, image.size.height * image.scale) <= CGFloat(WindowSwitcher.iconPixels * 2)
             else { return }
             appIcons[appID] = image
+        case .appCatalog(let list):
+            apps = WindowSwitcher.sanitize(list)
         case .hello, .layout, .input, .requestKeyframe, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject,
-             .requestWindowList, .showWindow:
+             .requestWindowList, .showWindow, .requestApps, .launchApp:
             break
         }
     }
@@ -525,6 +530,18 @@ final class ReceiverModel: ObservableObject {
     /// Asks the Mac for a fresh window list (the app bar came on screen).
     func requestWindowList() {
         send(.requestWindowList)
+    }
+
+    /// Asks the Mac for the apps it can open.
+    func requestApps() {
+        send(.requestApps)
+    }
+
+    /// Opens an app on the Mac and shows its window on this pane.
+    func launchApp(_ appID: String, on paneID: Int) {
+        guard apps.contains(where: { $0.appID == appID }) else { return }
+        focusedPane = paneID
+        send(.launchApp(paneID: paneID, appID: appID))
     }
 
     /// Shows a Mac window on a pane, and brings it to the front on the Mac so typing goes to it.
