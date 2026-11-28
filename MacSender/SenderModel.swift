@@ -720,6 +720,12 @@ final class SenderModel: ObservableObject {
         case .launchApp(let paneID, let appID):
             guard link.deviceName != nil else { return }
             launch(appID, on: paneID, token: token)
+        case .closeWindow(let windowID):
+            guard link.deviceName != nil else { return }
+            close(windowID, token: token)
+        case .quitApp(let appID):
+            guard link.deviceName != nil else { return }
+            quit(appID, token: token)
         case .streamStarted, .streamStopped, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject,
              .windowList, .appIcon, .appCatalog:
             break
@@ -816,6 +822,58 @@ final class SenderModel: ObservableObject {
 
     private static func appID(_ window: SCWindow) -> String {
         window.owningApplication?.bundleIdentifier ?? "pid.\(window.owningApplication?.processID ?? 0)"
+    }
+
+    // MARK: - Closing from the phone
+
+    /// Closes a listed window with its close button.
+    private func close(_ windowID: CGWindowID, token: Int) {
+        guard let window = windows.first(where: { $0.windowID == windowID }),
+              let pid = window.owningApplication?.processID else { return }
+        let panesShowing = assignments.filter { $0.value == windowID }.map(\.key)
+        // Reuse the pane's control if it's streaming (it knows the window's original size); else find it.
+        let control = panesShowing.compactMap { active[$0]?.control }.first ?? WindowControl(pid: pid, frame: window.frame)
+        if let pane = panesShowing.first { stopStream(pane: pane, notify: false) }
+        guard control?.close() == true else {
+            errorMessage = "Couldn't close that window. It may not have a close button."
+            return
+        }
+        refill(panesShowing, preferring: Self.appID(window), token: token, after: .milliseconds(600))
+    }
+
+    /// Asks an app with a listed window to quit, as ⌘Q would.
+    private func quit(_ appID: String, token: Int) {
+        let appWindows = windows.filter { Self.appID($0) == appID }
+        guard let pid = appWindows.first?.owningApplication?.processID,
+              let app = NSRunningApplication(processIdentifier: pid) else { return }
+        let ids = Set(appWindows.map(\.windowID))
+        let panesShowing = assignments.filter { ids.contains($0.value) }.map(\.key)
+        for pane in panesShowing { stopStream(pane: pane, notify: false) }
+        app.terminate()
+        refill(panesShowing, preferring: nil, token: token, after: .seconds(1))
+    }
+
+    /// After a close or quit: refresh the list, then give each pane that lost its window another
+    /// one (the same app's if it has one left, else the first not on another pane).
+    private func refill(_ panes: [Int], preferring appID: String?, token: Int, after delay: Duration) {
+        Task {
+            try? await Task.sleep(for: delay)
+            await refreshWindows()
+            guard link.isCurrent(token) else { return }
+            for pane in panes.sorted() {
+                if let id = assignments[pane], windows.contains(where: { $0.windowID == id }) {
+                    // Still open (the app asked to save, say): show it again.
+                    startStream(pane: pane)
+                    continue
+                }
+                assignments[pane] = nil
+                let free = windows.filter { w in !assignments.values.contains(w.windowID) }
+                let next = free.first { appID != nil && Self.appID($0) == appID } ?? free.first
+                if let next { showWindow(next.windowID, on: pane) }
+            }
+            sentWindowList = nil
+            publishWindowList()
+        }
     }
 
     // MARK: - Opening apps (phone)

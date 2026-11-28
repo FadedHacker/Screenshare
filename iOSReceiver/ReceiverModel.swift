@@ -497,7 +497,7 @@ final class ReceiverModel: ObservableObject {
         case .appCatalog(let list):
             apps = WindowSwitcher.sanitize(list)
         case .hello, .layout, .input, .requestKeyframe, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject,
-             .requestWindowList, .showWindow, .requestApps, .launchApp:
+             .requestWindowList, .showWindow, .requestApps, .launchApp, .closeWindow, .quitApp:
             break
         }
     }
@@ -530,6 +530,18 @@ final class ReceiverModel: ObservableObject {
     /// Asks the Mac for a fresh window list (the app bar came on screen).
     func requestWindowList() {
         send(.requestWindowList)
+    }
+
+    /// Closes a Mac window (its close button).
+    func closeWindow(_ windowID: UInt32) {
+        guard windowList.contains(where: { $0.id == windowID }) else { return }
+        send(.closeWindow(windowID: windowID))
+    }
+
+    /// Quits a Mac app that has a window in the list.
+    func quitApp(_ appID: String) {
+        guard windowList.contains(where: { $0.appID == appID }) else { return }
+        send(.quitApp(appID: appID))
     }
 
     /// Asks the Mac for the apps it can open.

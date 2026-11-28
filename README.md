@@ -54,6 +54,9 @@ Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  t
     hold-then-move drags. Between the window and the keyboard, a row of buttons (app icon and name)
     lists the Mac's open windows: tap one to show it above and bring it to the front on the Mac, so
     you can switch apps without going back to the Mac. The list stays current as windows open and close.
+    Long-press a button to **Close Window** or **Quit** the app on the Mac. The 🎤 button left of the
+    trackpad is voice typing: tap, talk (the words show as you go), then tap again or ↑ to type it
+    on the Mac, or ✕ to throw it away. It uses on-device speech recognition when the phone supports it.
 - **Fill screen:** a toggle that works with any layout. The video goes edge to edge, under the camera
   cutout and rounded corners, and the ••• button fades. If an app won't let its window take the exact
   shape (minimum sizes), the Mac crops the window's edges instead of showing bars.

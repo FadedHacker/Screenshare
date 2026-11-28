@@ -107,6 +107,19 @@ struct AppSwitcherBar: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        // Long-press: close this window or quit its app on the Mac.
+        .contextMenu {
+            Button(role: .destructive) {
+                model.closeWindow(window.id)
+            } label: {
+                Label("Close Window", systemImage: "xmark.square")
+            }
+            Button(role: .destructive) {
+                model.quitApp(window.appID)
+            } label: {
+                Label("Quit \(label.app)", systemImage: "power")
+            }
+        }
         .accessibilityLabel(subtitle.map { "\(label.app), \($0)" } ?? label.app)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint(selected ? "" : "Shows this window and brings it to the front on your Mac.")

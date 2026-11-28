@@ -1,6 +1,6 @@
 import Foundation
 
-// Wire format (protocol 7): [u32 big-endian length of everything after it][u8 type][payload].
+// Wire format (protocol 8): [u32 big-endian length of everything after it][u8 type][payload].
 // Control messages are JSON; video is binary so frames aren't inflated.
 //
 // Transport
@@ -68,6 +68,12 @@ import Foundation
 //  - Phone → Mac: `launchApp(paneID, appID)`. Only an appID from the catalog the Mac sent is opened.
 //    The Mac opens (or reopens) the app, waits up to 10 s for one of its windows, shows it on the
 //    pane and brings it to the front, then sends a fresh `windowList`.
+//
+// Closing from the phone (protocol 8), phone → Mac:
+//  - `closeWindow(windowID)`: presses the window's close button (an ID not in the Mac's current
+//    list is ignored). `quitApp(appID)`: asks the app to quit, as ⌘Q would (only an app with a
+//    window in the list). Either way the app may ask to save first. A pane that was showing a
+//    closed window gets another window of the same app, or the first one not on another pane.
 //
 // Before `auth` checks out the phone ignores video and accepts nothing else (`ReceiverGate`); before
 // the TLS handshake with a long-term key the Mac accepts nothing at all (`SenderGate`): no input is

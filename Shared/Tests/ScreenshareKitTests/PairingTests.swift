@@ -762,7 +762,8 @@ final class GateTests: XCTestCase {
 
     func testMacTakesWindowSwitchingOnlyFromAnEstablishedPhone() {
         let switching: [ControlMessage] = [.requestWindowList, .showWindow(paneID: 0, windowID: 7),
-                                           .requestApps, .launchApp(paneID: 0, appID: "com.apple.Safari")]
+                                           .requestApps, .launchApp(paneID: 0, appID: "com.apple.Safari"),
+                                           .closeWindow(windowID: 7), .quitApp(appID: "com.apple.Safari")]
         for message in switching {
             var gate = SenderGate(phoneID: "p")
             gate.tlsReady()
@@ -817,6 +818,8 @@ final class GateTests: XCTestCase {
         XCTAssertEqual(gate.receive(.appCatalog([]), exporter: exporter, pairingOpen: false, known: [peer]), .accept)
         XCTAssertEqual(gate.receive(.launchApp(paneID: 0, appID: "x"), exporter: exporter, pairingOpen: false, known: [peer]), .close,
                        "launch requests only go phone → Mac")
+        XCTAssertEqual(gate.receive(.quitApp(appID: "x"), exporter: exporter, pairingOpen: false, known: [peer]), .close,
+                       "quit requests only go phone → Mac")
         XCTAssertEqual(gate.receive(.showWindow(paneID: 0, windowID: 1), exporter: exporter, pairingOpen: false, known: [peer]), .close,
                        "switching requests only go phone → Mac")
         XCTAssertEqual(gate.receive(hello, exporter: exporter, pairingOpen: false, known: [peer]), .close)

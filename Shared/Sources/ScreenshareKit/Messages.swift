@@ -6,7 +6,8 @@ import Foundation
 /// the `pair*` messages; `paired` and `Auth.pairing` are gone (see Framing.swift).
 /// 6: switching windows from the phone: `windowList`, `appIcon`, `requestWindowList`, `showWindow`.
 /// 7: opening apps from the phone: `requestApps`, `appCatalog`, `launchApp`.
-public let protocolVersion = 7
+/// 8: closing from the phone: `closeWindow`, `quitApp`.
+public let protocolVersion = 8
 public let bonjourServiceType = "_screenshare._tcp"
 
 /// How the phone's screen is divided. `split` shows two windows, one per half of an unfolded
@@ -218,13 +219,18 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     case appCatalog([LaunchableApp])
     /// Receiver → sender: open this app (an `appID` from `appCatalog`) and show its window on this pane.
     case launchApp(paneID: Int, appID: String)
+    /// Receiver → sender: close this window (an ID from `windowList`), like its close button.
+    case closeWindow(windowID: UInt32)
+    /// Receiver → sender: quit this app (one with a window in `windowList`), like ⌘Q.
+    case quitApp(appID: String)
 
     /// One of the pairing messages.
     public var isPairing: Bool {
         switch self {
         case .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject: return true
         case .auth, .hello, .layout, .streamStarted, .streamStopped, .input, .requestKeyframe,
-             .windowList, .appIcon, .requestWindowList, .showWindow, .requestApps, .appCatalog, .launchApp: return false
+             .windowList, .appIcon, .requestWindowList, .showWindow, .requestApps, .appCatalog, .launchApp,
+             .closeWindow, .quitApp: return false
         }
     }
 }

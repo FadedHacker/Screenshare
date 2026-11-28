@@ -88,6 +88,16 @@ final class WindowControl {
         self.originalFrame = nil
     }
 
+    /// Presses the window's close button, as a click on it would. False if it has none.
+    @discardableResult
+    func close() -> Bool {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXCloseButtonAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        // swiftlint:disable:next force_cast
+        return AXUIElementPerformAction(value as! AXUIElement, kAXPressAction as CFString) == .success
+    }
+
     func raise() {
         AXUIElementPerformAction(element, kAXRaiseAction as CFString)
         _ = NSRunningApplication(processIdentifier: pid)?.activate()

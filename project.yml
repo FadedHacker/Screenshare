@@ -84,6 +84,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Screenshare lets your Mac find this phone so it can show your windows here.
+        NSMicrophoneUsageDescription: Screenshare listens while voice typing is on, and types what you say on your Mac.
+        NSSpeechRecognitionUsageDescription: Screenshare turns what you say into text to type on your Mac. It uses on-device recognition when your phone supports it.
         NSBonjourServices: [_screenshare._tcp]
         # Export compliance: the only encryption is TLS from Apple's Network/Security frameworks. Pairing
         # (protocol 5) adds CryptoKit X25519/HKDF/HMAC for key agreement and authentication only.

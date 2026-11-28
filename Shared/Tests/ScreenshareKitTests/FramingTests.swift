@@ -16,6 +16,8 @@ final class FramingTests: XCTestCase {
         .control(.appIcon(appID: "com.apple.Safari", png: Data([0x89, 0x50, 0x4e, 0x47]))),
         .control(.requestWindowList),
         .control(.requestApps),
+        .control(.closeWindow(windowID: 42)),
+        .control(.quitApp(appID: "com.apple.Safari")),
         .control(.appCatalog([LaunchableApp(appID: "com.apple.Safari", name: "Safari")])),
         .control(.launchApp(paneID: 0, appID: "com.apple.Safari")),
         .control(.showWindow(paneID: 0, windowID: 4_000_000_000)),

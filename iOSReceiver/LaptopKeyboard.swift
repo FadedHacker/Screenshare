@@ -9,21 +9,106 @@ struct LaptopKeyboard: View {
     /// Modifiers apply to the next key; tapping one twice locks it until tapped again.
     @State private var held: Set<KeyModifier> = []
     @State private var locked: Set<KeyModifier> = []
+    @StateObject private var dictation = Dictation()
 
     var body: some View {
         GeometryReader { geo in
+            let gutter = geo.size.width * 0.18
             VStack(spacing: 8) {
                 keys
                     .frame(height: geo.size.height * 0.62)
-                Trackpad(onInput: onInput)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.08)))
-                    .padding(.horizontal, geo.size.width * 0.18)
+                    .overlay(alignment: .top) { dictationBubble }
+                HStack(spacing: 0) {
+                    // Voice typing sits in the space left of the trackpad.
+                    micButton
+                        .frame(width: gutter)
+                    Trackpad(onInput: onInput)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.08)))
+                    Color.clear.frame(width: gutter)
+                }
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 8)
         }
         .background(Color(white: 0.09))
+        .onDisappear { dictation.cancel() }
+    }
+
+    // MARK: - Voice typing
+
+    /// Tap to talk, tap again to type what was heard on the Mac.
+    private var micButton: some View {
+        let listening = dictation.isActive
+        return Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            if listening { sendDictation() } else { Task { await dictation.start() } }
+        } label: {
+            Image(systemName: listening ? "waveform" : "mic.fill")
+                .font(.system(size: 22, weight: .semibold))
+                .symbolEffect(.variableColor.iterative, isActive: dictation.state == .listening)
+                .foregroundStyle(listening ? Color.white : Color.white.opacity(0.85))
+                .frame(width: 58, height: 58)
+                .background(listening ? Color.red : Color(white: 0.2), in: Circle())
+                .shadow(color: .black.opacity(0.5), radius: 0, y: 1)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityLabel(listening ? "Stop and type" : "Voice typing")
+        .accessibilityHint(listening ? "Types what you said on your Mac." : "Talk, then tap again to type it on your Mac.")
+    }
+
+    /// What's being heard, with Cancel and Type; or why voice typing can't start.
+    @ViewBuilder
+    private var dictationBubble: some View {
+        switch dictation.state {
+        case .starting, .listening:
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "mic.fill").foregroundStyle(.red).padding(.top, 2)
+                Text(dictation.transcript.isEmpty ? "Listening…" : dictation.transcript)
+                    .font(.system(size: 16))
+                    .foregroundStyle(dictation.transcript.isEmpty ? .secondary : .primary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    dictation.cancel()
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 26)).foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Cancel voice typing")
+                Button(action: sendDictation) {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 26)).foregroundStyle(Color.accentColor)
+                }
+                .disabled(dictation.transcript.isEmpty)
+                .accessibilityLabel("Type it on the Mac")
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        case .unavailable(let reason):
+            HStack(spacing: 10) {
+                Image(systemName: "mic.slash.fill").foregroundStyle(.secondary)
+                Text(reason).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                Button("OK") { dictation.dismissProblem() }
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 8)
+        case .idle:
+            EmptyView()
+        }
+    }
+
+    /// Types what was heard into the Mac window, in pieces the Mac accepts.
+    private func sendDictation() {
+        let text = dictation.finish()
+        guard !text.isEmpty else { return }
+        var rest = Substring(text)
+        while !rest.isEmpty {
+            onInput(.text(String(rest.prefix(InputSanitizer.maxTextLength))))
+            rest = rest.dropFirst(InputSanitizer.maxTextLength)
+        }
     }
 
     private var keys: some View {
