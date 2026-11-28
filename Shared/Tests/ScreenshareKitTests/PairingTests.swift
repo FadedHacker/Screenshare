@@ -760,6 +760,25 @@ final class GateTests: XCTestCase {
         XCTAssertEqual(gate.receive(input), .accept)
     }
 
+    func testMacTakesWindowSwitchingOnlyFromAnEstablishedPhone() {
+        let switching: [ControlMessage] = [.requestWindowList, .showWindow(paneID: 0, windowID: 7)]
+        for message in switching {
+            var gate = SenderGate(phoneID: "p")
+            gate.tlsReady()
+            XCTAssertEqual(gate.receive(message), .close, "before hello")
+        }
+        var gate = SenderGate(phoneID: "p")
+        gate.tlsReady()
+        XCTAssertEqual(gate.receive(hello), .accept)
+        for message in switching { XCTAssertEqual(gate.receive(message), .accept) }
+        // Lists and icons only go Mac → phone.
+        XCTAssertEqual(gate.receive(.windowList([])), .close)
+        var other = SenderGate(phoneID: "p")
+        other.tlsReady()
+        _ = other.receive(hello)
+        XCTAssertEqual(other.receive(.appIcon(appID: "a", png: Data())), .close)
+    }
+
     // MARK: Phone side
 
     func auth(key: Data, macID: String? = nil, exporter: Data? = nil) -> ControlMessage {
@@ -773,6 +792,9 @@ final class GateTests: XCTestCase {
         XCTAssertEqual(gate.receive(.streamStarted(paneID: 0, title: "x"), exporter: exporter, pairingOpen: true, known: []), .close)
         gate.tlsReady()
         XCTAssertEqual(gate.receive(.streamStarted(paneID: 0, title: "x"), exporter: exporter, pairingOpen: true, known: []), .close)
+        var listFirst = ReceiverGate()
+        listFirst.tlsReady()
+        XCTAssertEqual(listFirst.receive(.windowList([]), exporter: exporter, pairingOpen: true, known: []), .close)
     }
 
     func testPhoneAcceptsKnownMacWithValidProof() {
@@ -784,6 +806,11 @@ final class GateTests: XCTestCase {
         XCTAssertEqual(gate.receive(auth(key: peer.key), exporter: exporter, pairingOpen: false, known: [peer]), .known(renamed))
         XCTAssertEqual(gate.macID, macID)
         XCTAssertEqual(gate.receive(.streamStarted(paneID: 0, title: "x"), exporter: exporter, pairingOpen: false, known: [peer]), .accept)
+        XCTAssertEqual(gate.receive(.windowList([SharedWindow(id: 1, app: "Safari", appID: "s", title: "")]),
+                                    exporter: exporter, pairingOpen: false, known: [peer]), .accept)
+        XCTAssertEqual(gate.receive(.appIcon(appID: "s", png: Data()), exporter: exporter, pairingOpen: false, known: [peer]), .accept)
+        XCTAssertEqual(gate.receive(.showWindow(paneID: 0, windowID: 1), exporter: exporter, pairingOpen: false, known: [peer]), .close,
+                       "switching requests only go phone → Mac")
         XCTAssertEqual(gate.receive(hello, exporter: exporter, pairingOpen: false, known: [peer]), .close)
         XCTAssertEqual(gate.receive(pairStart, exporter: exporter, pairingOpen: true, known: [peer]), .close)
     }

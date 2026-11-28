@@ -29,6 +29,9 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var pairRequested = false
     /// The Mac on the current connection.
     @Published private(set) var connectedMac: PairedPeer?
+    /// The Mac's windows the phone can switch to (laptop posture's app bar), and their apps' icons.
+    @Published private(set) var windowList: [SharedWindow] = []
+    @Published private(set) var appIcons: [String: UIImage] = [:]
 
     private let netQueue = DispatchQueue(label: "net", qos: .userInteractive)
     private let store = KeychainPairingStore(service: "com.gagemcgilvra.screenshare.pairing")
@@ -463,6 +466,8 @@ final class ReceiverModel: ObservableObject {
         connectedMac = nil
         currentGate = ReceiverGate()
         titles = [:]
+        windowList = []
+        appIcons = [:]
         UIApplication.shared.isIdleTimerDisabled = false
         clearRenderers()
     }
@@ -477,7 +482,17 @@ final class ReceiverModel: ObservableObject {
                 let renderer = renderers[paneID]
                 netQueue.async { renderer.clear() }
             }
-        case .hello, .layout, .input, .requestKeyframe, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject:
+        case .windowList(let list):
+            windowList = WindowSwitcher.sanitize(list)
+        case .appIcon(let appID, let png):
+            guard png.count <= WindowSwitcher.maxIconBytes,
+                  appIcons[appID] != nil || appIcons.count < WindowSwitcher.maxIcons,
+                  let image = UIImage(data: png),
+                  max(image.size.width * image.scale, image.size.height * image.scale) <= CGFloat(WindowSwitcher.iconPixels * 2)
+            else { return }
+            appIcons[appID] = image
+        case .hello, .layout, .input, .requestKeyframe, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject,
+             .requestWindowList, .showWindow:
             break
         }
     }
@@ -502,6 +517,20 @@ final class ReceiverModel: ObservableObject {
     func send(_ input: InputKind, pane: Int) {
         focusedPane = pane
         send(.input(InputEvent(paneID: pane, kind: input)))
+    }
+
+    /// Asks the Mac for a fresh window list (the app bar came on screen).
+    func requestWindowList() {
+        send(.requestWindowList)
+    }
+
+    /// Shows a Mac window on a pane, and brings it to the front on the Mac so typing goes to it.
+    func showWindow(_ windowID: UInt32, on paneID: Int) {
+        guard windowList.contains(where: { $0.id == windowID }) else { return }
+        // Light the button now; the Mac's next list confirms it.
+        windowList = WindowSwitcher.showing(windowID, on: paneID, in: windowList)
+        focusedPane = paneID
+        send(.showWindow(paneID: paneID, windowID: windowID))
     }
 
     func sendKey(_ input: InputKind) {

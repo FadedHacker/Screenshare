@@ -4,7 +4,8 @@ import Foundation
 /// 4: TLS-PSK on every connection, pairing with a code, and the `auth`/`paired` messages.
 /// 5: pairing by numeric comparison (X25519, commit-reveal, a 6-digit code shown on both screens) and
 /// the `pair*` messages; `paired` and `Auth.pairing` are gone (see Framing.swift).
-public let protocolVersion = 5
+/// 6: switching windows from the phone: `windowList`, `appIcon`, `requestWindowList`, `showWindow`.
+public let protocolVersion = 6
 public let bonjourServiceType = "_screenshare._tcp"
 
 /// How the phone's screen is divided. `split` shows two windows, one per half of an unfolded
@@ -143,6 +144,27 @@ public struct PairKey: Codable, Equatable, Sendable {
     }
 }
 
+/// One Mac window the phone can switch to (see `ControlMessage.windowList`).
+public struct SharedWindow: Codable, Hashable, Sendable {
+    /// The sender's window ID (`CGWindowID` on the Mac).
+    public var id: UInt32
+    /// The app's name, e.g. "Safari".
+    public var app: String
+    /// Stable ID of the app (its bundle ID on the Mac). `appIcon` is keyed by it.
+    public var appID: String
+    public var title: String
+    /// The pane this window is shown on right now, if any.
+    public var pane: Int?
+
+    public init(id: UInt32, app: String, appID: String, title: String, pane: Int? = nil) {
+        self.id = id
+        self.app = app
+        self.appID = appID
+        self.title = title
+        self.pane = pane
+    }
+}
+
 public enum ControlMessage: Codable, Equatable, Sendable {
     /// Sender → receiver, first message on a connection to a paired phone.
     case auth(Auth)
@@ -166,12 +188,24 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     /// Receiver → sender.
     case input(InputEvent)
     case requestKeyframe(paneID: Int)
+    /// Sender → receiver: the windows the phone can switch to, in a stable order. Sent after
+    /// `hello` and whenever the list or which window is on which pane changes.
+    case windowList([SharedWindow])
+    /// Sender → receiver: a PNG of an app's icon (`WindowSwitcher.iconPixels` square), once per
+    /// app per connection, before or after the first `windowList` that names it.
+    case appIcon(appID: String, png: Data)
+    /// Receiver → sender: send a fresh `windowList` now (the switcher came on screen).
+    case requestWindowList
+    /// Receiver → sender: show this window (an ID from `windowList`) on this pane, and bring it to
+    /// the front so typing goes to it.
+    case showWindow(paneID: Int, windowID: UInt32)
 
     /// One of the pairing messages.
     public var isPairing: Bool {
         switch self {
         case .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject: return true
-        case .auth, .hello, .layout, .streamStarted, .streamStopped, .input, .requestKeyframe: return false
+        case .auth, .hello, .layout, .streamStarted, .streamStopped, .input, .requestKeyframe,
+             .windowList, .appIcon, .requestWindowList, .showWindow: return false
         }
     }
 }

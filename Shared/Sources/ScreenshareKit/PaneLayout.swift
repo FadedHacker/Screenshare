@@ -18,6 +18,19 @@ public struct PaneLayout: Equatable, Sendable {
     public var frames: [PaneFrame]
     /// Where the on-screen keyboard and trackpad go in laptop posture.
     public var keyboard: PaneFrame?
+    /// In laptop posture, the strip between the window and the keyboard with a button per Mac window.
+    public var appBar: PaneFrame?
+
+    public init(posture: Posture, frames: [PaneFrame], keyboard: PaneFrame? = nil, appBar: PaneFrame? = nil) {
+        self.posture = posture
+        self.frames = frames
+        self.keyboard = keyboard
+        self.appBar = appBar
+    }
+
+    /// The app bar's height: a share of the bottom half, within these bounds (points).
+    public static let appBarShare = 0.13
+    public static let appBarHeight = 36.0...52.0
 
     /// A display counts as unfolded when its short side is at least this many points and it is
     /// close to square. Folded phones and the cover screen are tall and narrow, so they never match.
@@ -44,11 +57,15 @@ public struct PaneLayout: Equatable, Sendable {
 
         let full = PaneFrame(id: 0, x: 0, y: 0, width: width, height: height)
         if posture == .laptop {
-            // Like a half-open laptop: the window above the fold, keys below it.
+            // Like a half-open laptop: the window above the fold, keys below it. The app bar comes
+            // out of the keyboard's half, so the window keeps its size.
             let half = (height - hingeWidth) / 2
+            let bar = min(max(half * appBarShare, appBarHeight.lowerBound), appBarHeight.upperBound, half / 3)
+            let bottom = half + hingeWidth
             return PaneLayout(posture: .laptop,
                               frames: [PaneFrame(id: 0, x: 0, y: 0, width: width, height: half)],
-                              keyboard: PaneFrame(id: -1, x: 0, y: half + hingeWidth, width: width, height: half))
+                              keyboard: PaneFrame(id: -1, x: 0, y: bottom + bar, width: width, height: half - bar),
+                              appBar: PaneFrame(id: -2, x: 0, y: bottom, width: width, height: bar))
         }
         guard posture == .split else { return PaneLayout(posture: posture, frames: [full]) }
 

@@ -44,6 +44,11 @@ struct ContentView: View {
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.x, y: frame.y)
                 }
+                if let bar = layout.appBar {
+                    AppSwitcherBar(paneID: 0)
+                        .frame(width: bar.width, height: bar.height)
+                        .offset(x: bar.x, y: bar.y)
+                }
                 if let keyboard = layout.keyboard {
                     LaptopKeyboard { model.send($0, pane: 0) }
                         .frame(width: keyboard.width, height: keyboard.height)

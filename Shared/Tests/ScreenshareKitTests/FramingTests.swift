@@ -9,6 +9,13 @@ final class FramingTests: XCTestCase {
         .control(.input(InputEvent(paneID: 1, kind: .pointerDown(x: 0.25, y: 0.75, button: .right)))),
         .control(.input(InputEvent(paneID: 0, kind: .text("héllo 👋")))),
         .control(.requestKeyframe(paneID: 1)),
+        .control(.windowList([
+            SharedWindow(id: 42, app: "Safari", appID: "com.apple.Safari", title: "Apple", pane: 0),
+            SharedWindow(id: 7, app: "Xcode", appID: "com.apple.dt.Xcode", title: ""),
+        ])),
+        .control(.appIcon(appID: "com.apple.Safari", png: Data([0x89, 0x50, 0x4e, 0x47]))),
+        .control(.requestWindowList),
+        .control(.showWindow(paneID: 0, windowID: 4_000_000_000)),
         .control(.input(InputEvent(paneID: 0, kind: .keyPress(key: "c", modifiers: [.command, .shift])))),
         .control(.input(InputEvent(paneID: 0, kind: .pointerDelta(dx: -3.5, dy: 2)))),
         .control(.input(InputEvent(paneID: 0, kind: .button(.left, down: true)))),
@@ -88,14 +95,28 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(PaneLayout.make(width: 390, height: 844, preference: .span).posture, .single)
     }
 
-    func testLaptopPutsKeyboardBelowTheFold() {
+    func testLaptopPutsKeyboardBelowTheFold() throws {
         let layout = PaneLayout.make(width: 800, height: 700, preference: .laptop, hingeWidth: 10)
         XCTAssertEqual(layout.posture, .laptop)
         XCTAssertEqual(layout.frames.count, 1)
         XCTAssertEqual(layout.frames[0].height, 345)
-        XCTAssertEqual(layout.keyboard?.y, 355)
-        XCTAssertEqual(layout.keyboard?.height, 345)
+        // The app bar sits right below the fold and comes out of the keyboard's half.
+        let bar = try XCTUnwrap(layout.appBar)
+        XCTAssertEqual(bar.y, 355)
+        XCTAssertEqual(bar.height, 345 * PaneLayout.appBarShare, accuracy: 0.001)
+        XCTAssertEqual(layout.keyboard?.y ?? 0, 355 + bar.height, accuracy: 0.001)
+        XCTAssertEqual(layout.keyboard?.height ?? 0, 345 - bar.height, accuracy: 0.001)
         XCTAssertNil(PaneLayout.make(width: 800, height: 700, preference: .split).keyboard)
+        XCTAssertNil(PaneLayout.make(width: 800, height: 700, preference: .split).appBar)
+    }
+
+    func testAppBarHeightStaysUsable() throws {
+        // Big screens cap it, small ones get at least the minimum, and it never eats the keyboard.
+        XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 900, height: 2000, preference: .laptop).appBar).height,
+                       PaneLayout.appBarHeight.upperBound)
+        XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 400, height: 500, preference: .laptop).appBar).height,
+                       PaneLayout.appBarHeight.lowerBound)
+        XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 400, height: 60, preference: .laptop).appBar).height, 10)
     }
 
     func testCenterCrop() {

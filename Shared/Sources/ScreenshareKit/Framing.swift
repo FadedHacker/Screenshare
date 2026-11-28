@@ -1,6 +1,6 @@
 import Foundation
 
-// Wire format (protocol 5): [u32 big-endian length of everything after it][u8 type][payload].
+// Wire format (protocol 6): [u32 big-endian length of everything after it][u8 type][payload].
 // Control messages are JSON; video is binary so frames aren't inflated.
 //
 // Transport
@@ -51,6 +51,15 @@ import Foundation
 //  2. Mac → phone: `auth(macID, macName, proof)`, proof = HMAC-SHA256(key: longTermKey,
 //     "screenshare auth 1|" ‖ exporter ‖ macID).
 //  3. Phone → Mac: `hello`, then the session (layout, input, video ↔ streamStarted/Stopped).
+//
+// Switching windows from the phone (protocol 6):
+//  - Mac → phone: `windowList([SharedWindow])` after `hello` and whenever the windows, or which one
+//    is on which pane, change; `appIcon(appID, png)` once per app per connection (PNG, 96 px square,
+//    at most 64 KB). The phone cleans names and titles and keeps at most 64 windows and 64 icons.
+//  - Phone → Mac: `requestWindowList` when the switcher comes on screen; `showWindow(paneID,
+//    windowID)` to put a listed window on a pane. The Mac resizes it for the pane, restarts that
+//    pane's stream, and brings the window's app to the front so typing goes to it. An ID that isn't
+//    in the Mac's current list, or a pane the phone doesn't have, is ignored.
 //
 // Before `auth` checks out the phone ignores video and accepts nothing else (`ReceiverGate`); before
 // the TLS handshake with a long-term key the Mac accepts nothing at all (`SenderGate`): no input is

@@ -37,8 +37,12 @@ final class SenderModel: ObservableObject {
     @Published private(set) var link = LinkState()
     @Published private(set) var posture: Posture = .single
     @Published private(set) var panes: [PaneInfo] = []
-    @Published private(set) var windows: [SCWindow] = []
-    @Published private(set) var assignments: [Int: CGWindowID] = [:]
+    @Published private(set) var windows: [SCWindow] = [] {
+        didSet { windowListChanged() }
+    }
+    @Published private(set) var assignments: [Int: CGWindowID] = [:] {
+        didSet { if assignments != oldValue { windowListChanged() } }
+    }
     @Published private(set) var hasScreenRecording = CGPreflightScreenCaptureAccess()
     @Published private(set) var hasAccessibility = WindowControl.isTrusted
     @Published var errorMessage: String?
@@ -110,6 +114,14 @@ final class SenderModel: ObservableObject {
     private var pairingSession: PairingSession?
     private var pairingToken = 0
     private var terminateObserver: NSObjectProtocol?
+    /// The phone's window switcher: the last list sent on this connection, the apps whose icons
+    /// went with it, and the loop that keeps the list fresh while connected.
+    private var sentWindowList: [SharedWindow]?
+    private var sentIcons: Set<String> = []
+    private var windowListQueued = false
+    private var windowRefreshTask: Task<Void, Never>?
+    /// How often the window list is refreshed while a phone is connected.
+    private static let windowRefreshInterval: Duration = .seconds(3)
 
     /// After this many quick retries, wait for the phone to show up again instead.
     private static let maxQuickReconnects = 5
@@ -478,6 +490,7 @@ final class SenderModel: ObservableObject {
         currentPhoneID = nil
         link.reset()
         panes = []
+        resetSwitcher()
     }
 
     private func connectionChanged(_ state: PeerConnection.State, token: Int, failure: String?, tlsFailure: OSStatus?) {
@@ -510,6 +523,7 @@ final class SenderModel: ObservableObject {
         currentPhoneID = nil
         link.closed(token)
         panes = []
+        resetSwitcher()
         scheduleReconnect()
     }
 
@@ -520,6 +534,7 @@ final class SenderModel: ObservableObject {
         connection = nil
         gate = nil
         currentPhoneID = nil
+        resetSwitcher()
         if reconnect == nil {
             errorMessage = "\(peer) didn't answer. Check that Screenshare is open on the phone, then try again."
         }
@@ -637,6 +652,7 @@ final class SenderModel: ObservableObject {
             let restore = reconnect?.assignments ?? [:]
             reconnect = nil
             reconnectTask?.cancel()
+            startWindowRefresh(token: token)
             if restore.isEmpty {
                 apply(posture: hello.posture, panes: hello.panes)
             } else {
@@ -659,7 +675,19 @@ final class SenderModel: ObservableObject {
             stream.injector.handle(event.kind, window: control, pane: pane, crop: stream.streamer.crop)
         case .requestKeyframe(let paneID):
             active[paneID]?.streamer.requestKeyframe()
-        case .streamStarted, .streamStopped, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject:
+        case .requestWindowList:
+            guard link.deviceName != nil else { return }
+            sentWindowList = nil
+            Task {
+                await refreshWindows()
+                guard link.isCurrent(token) else { return }
+                publishWindowList()
+            }
+        case .showWindow(let paneID, let windowID):
+            guard link.deviceName != nil else { return }
+            showWindow(windowID, on: paneID)
+        case .streamStarted, .streamStopped, .auth, .pairStart, .pairKey, .pairReveal, .pairConfirm, .pairReject,
+             .windowList, .appIcon:
             break
         }
     }
@@ -675,6 +703,101 @@ final class SenderModel: ObservableObject {
         for pane in assignments.keys.sorted() { startStream(pane: pane) }
     }
 
+    // MARK: - Window switcher (phone)
+
+    /// The phone asked for a window on a pane: show it there and bring it to the front, so
+    /// keystrokes from the phone go to it. Only windows in the current list, on panes the phone has.
+    private func showWindow(_ windowID: CGWindowID, on paneID: Int) {
+        guard panes.contains(where: { $0.id == paneID }),
+              let window = windows.first(where: { $0.windowID == windowID }) else {
+            // Stale ID (the window closed): send the list again so the phone catches up.
+            sentWindowList = nil
+            windowListChanged()
+            return
+        }
+        if assignments[paneID] != windowID { assign(window, to: paneID) }
+        active[paneID]?.control?.raise()
+    }
+
+    /// Refreshes the window list every few seconds while this connection lasts, so windows opened
+    /// or closed on the Mac show up on the phone.
+    private func startWindowRefresh(token: Int) {
+        windowRefreshTask?.cancel()
+        windowRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.link.isCurrent(token) else { return }
+                await self.refreshWindows()
+                try? await Task.sleep(for: Self.windowRefreshInterval)
+            }
+        }
+    }
+
+    private func resetSwitcher() {
+        windowRefreshTask?.cancel()
+        windowRefreshTask = nil
+        sentWindowList = nil
+        sentIcons = []
+    }
+
+    /// Sends the list soon (once, however many changes come in together), so a teardown that
+    /// clears assignments doesn't send a list on the way out.
+    private func windowListChanged() {
+        guard !windowListQueued else { return }
+        windowListQueued = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.windowListQueued = false
+            self.publishWindowList()
+        }
+    }
+
+    /// Sends the window list (and icons for apps the phone hasn't got yet) if it changed.
+    private func publishWindowList() {
+        guard let connection, link.deviceName != nil else { return }
+        let paneOf = Dictionary(assignments.map { ($0.value, $0.key) }, uniquingKeysWith: min)
+        let shown = windows.prefix(WindowSwitcher.maxWindows)
+        let list = shown.map { w in
+            SharedWindow(id: w.windowID,
+                         app: w.owningApplication?.applicationName ?? "Window",
+                         appID: Self.appID(w),
+                         title: w.title ?? "",
+                         pane: paneOf[w.windowID])
+        }
+        guard list != sentWindowList else { return }
+        sentWindowList = list
+        var icons: [(String, Data)] = []
+        for w in shown {
+            let id = Self.appID(w)
+            guard !sentIcons.contains(id), sentIcons.count < WindowSwitcher.maxIcons else { continue }
+            sentIcons.insert(id)
+            if let pid = w.owningApplication?.processID, let png = Self.iconPNG(pid: pid) { icons.append((id, png)) }
+        }
+        netQueue.async {
+            for (id, png) in icons { connection.send(.control(.appIcon(appID: id, png: png))) }
+            connection.send(.control(.windowList(list)))
+        }
+    }
+
+    private static func appID(_ window: SCWindow) -> String {
+        window.owningApplication?.bundleIdentifier ?? "pid.\(window.owningApplication?.processID ?? 0)"
+    }
+
+    /// The app's icon as a small square PNG, or nil if it's too big to send.
+    private static func iconPNG(pid: pid_t) -> Data? {
+        guard let icon = NSRunningApplication(processIdentifier: pid)?.icon else { return nil }
+        let size = WindowSwitcher.iconPixels
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = NSSize(width: size, height: size)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        icon.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = rep.representation(using: .png, properties: [:]), png.count <= WindowSwitcher.maxIconBytes else { return nil }
+        return png
+    }
+
     // MARK: - Windows
 
     func refreshWindows() async {
@@ -684,7 +807,8 @@ final class SenderModel: ObservableObject {
             windows = content.windows
                 .filter { $0.windowLayer == 0 && !($0.title ?? "").isEmpty && $0.frame.width > 120
                     && $0.owningApplication?.bundleIdentifier != me }
-                .sorted { ($0.owningApplication?.applicationName ?? "") < ($1.owningApplication?.applicationName ?? "") }
+                // Stable order (by app, then window), so the phone's buttons don't move as windows are raised.
+                .sorted { ($0.owningApplication?.applicationName ?? "", $0.windowID) < ($1.owningApplication?.applicationName ?? "", $1.windowID) }
             hasScreenRecording = true
         } catch {
             hasScreenRecording = CGPreflightScreenCaptureAccess()
