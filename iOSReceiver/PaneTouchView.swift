@@ -185,6 +185,18 @@ final class KeyCatcherView: UIView, UIKeyInput {
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
     var keyboardType: UIKeyboardType = .asciiCapable
+    var inlinePredictionType: UITextInlinePredictionType = .no
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // No shortcuts bar (undo / redo / paste) on top of the keyboard. On a large screen it's
+        // otherwise an empty strip above the keys, which leaves a gap under the app row.
+        inputAssistantItem.leadingBarButtonGroups = []
+        inputAssistantItem.trailingBarButtonGroups = []
+        inputAssistantItem.allowsHidingShortcuts = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func insertText(_ text: String) {
         switch text {
