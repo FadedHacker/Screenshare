@@ -23,16 +23,17 @@ public final class KeychainPairingStore: PairingStore {
     }
 
     public func peers() -> [PairedPeer] {
+        // List the accounts first, then read each one: the macOS file-based keychain rejects
+        // kSecReturnData with kSecMatchLimitAll (errSecParam), so one query would find nothing there.
         var query = baseQuery()
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         query[kSecReturnAttributes as String] = true
-        query[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let items = result as? [[String: Any]] else { return [] }
         return items.compactMap { item -> PairedPeer? in
             guard let account = item[kSecAttrAccount as String] as? String, account != Self.selfAccount,
-                  let data = item[kSecValueData as String] as? Data,
+                  let data = read(account: account),
                   let peer = try? JSONDecoder().decode(PairedPeer.self, from: data), peer.id == account else { return nil }
             return peer
         }.sorted { $0.name < $1.name }

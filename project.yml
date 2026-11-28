@@ -19,6 +19,8 @@ settings:
 targets:
   MacSender:
     type: application
+    # A shared scheme, so `xcodebuild -scheme MacSender` works whatever Xcode has stored per user.
+    scheme: {}
     platform: macOS
     sources:
       - path: MacSender
@@ -45,6 +47,8 @@ targets:
 
   iOSReceiver:
     type: application
+    # A shared scheme, so `xcodebuild -scheme iOSReceiver` works whatever Xcode has stored per user.
+    scheme: {}
     platform: iOS
     sources:
       - path: iOSReceiver
