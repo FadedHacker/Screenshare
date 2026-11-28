@@ -119,7 +119,6 @@ struct WindowPicker: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Text("Choose a window").font(.headline)
             if model.windowList.isEmpty {
                 ProgressView()
                 Text("Looking for windows on your Mac…").font(.callout).foregroundStyle(.secondary)
@@ -135,7 +134,7 @@ struct WindowPicker: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
-        .padding(.top, 16)
+        .padding(.top, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { model.requestWindowList() }
     }

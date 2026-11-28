@@ -90,7 +90,16 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardHeight = 0
         }
-        .overlay(alignment: preference == .laptop || keyboardUp ? .topTrailing : .bottomTrailing) { controls }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            // The system put the keyboard away (swipe down, hide key): drop the switcher with it.
+            keyboardUp = false
+        }
+        // Bottom right, lifted above the system keyboard and the app switcher while they're up.
+        .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) {
+            controls
+                .padding(.bottom, keyboardUp && preference != .laptop ? keyboardHeight + 48 : 0)
+                .ignoresSafeArea(.all, edges: keyboardUp && preference != .laptop ? .bottom : [])
+        }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $renaming) {
@@ -240,7 +249,7 @@ struct ContentView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 36, height: 36)
                 .background(.ultraThinMaterial, in: Circle())
-                .opacity(fillScreen ? 0.15 : 0.7)
+                .opacity(fillScreen ? 0.4 : 0.7)
         }
         .padding(10)
     }
