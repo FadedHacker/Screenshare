@@ -34,9 +34,6 @@ struct AppSwitcherBar: View {
                                 button(window, height: height)
                                     .id(window.id)
                             }
-                            if model.isConnected, let onOpenApp {
-                                openButton(height: height, action: onOpenApp)
-                            }
                         }
                         .padding(.horizontal, 10)
                         .frame(minHeight: geo.size.height)
@@ -45,6 +42,12 @@ struct AppSwitcherBar: View {
                         guard let id else { return }
                         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
                     }
+                }
+                // Pinned at the right end, outside the scrolling row, so they're always in reach.
+                if model.isConnected, let onOpenApp {
+                    openButton(height: min(height, 44), action: onOpenApp)
+                        .padding(.leading, 6)
+                        .padding(.trailing, menu == nil ? 10 : 0)
                 }
                 if let menu {
                     menu.frame(maxHeight: .infinity)
@@ -110,15 +113,11 @@ struct AppSwitcherBar: View {
     }
 
     private func openButton(height: CGFloat, action: @escaping () -> Void) -> some View {
-        let tile = Self.isTile(height)
-        let shape = RoundedRectangle(cornerRadius: tile ? 14 : height / 2, style: .continuous)
+        let shape = Circle()
         return Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "plus").font(.system(size: tile ? 18 : 14, weight: .semibold))
-                if tile { Text("Open app").font(.system(size: 15, weight: .medium)) }
-            }
-            .padding(.horizontal, tile ? 16 : 12)
-            .frame(height: height)
+            Image(systemName: "plus")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: height, height: height)
             .foregroundStyle(.secondary)
             .overlay(shape.strokeBorder(Color.white.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             .contentShape(shape)
