@@ -504,7 +504,23 @@ final class ReceiverModel: ObservableObject {
 
     // MARK: - Layout and input
 
+    /// Folding, unfolding and rotating pass through several sizes in a row; the layout goes to the
+    /// Mac once the size has stayed put this long, so it resizes and restarts each window once.
+    private static let layoutSettle: Duration = .milliseconds(350)
+    private var layoutTask: Task<Void, Never>?
+
     func updateLayout(_ layout: PaneLayout, scale: Double, fill: Bool) {
+        layoutTask?.cancel()
+        // The first layout goes right away; later ones wait for the size to settle.
+        guard !panes.isEmpty else { applyLayout(layout, scale: scale, fill: fill); return }
+        layoutTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.layoutSettle)
+            guard !Task.isCancelled else { return }
+            self?.applyLayout(layout, scale: scale, fill: fill)
+        }
+    }
+
+    private func applyLayout(_ layout: PaneLayout, scale: Double, fill: Bool) {
         let fps = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.screen.maximumFramesPerSecond }
             .max() ?? 60

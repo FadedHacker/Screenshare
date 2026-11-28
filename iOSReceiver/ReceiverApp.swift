@@ -42,10 +42,18 @@ struct ContentView: View {
     private var preference: LayoutPreference { LayoutPreference(rawValue: preferenceRaw) ?? .automatic }
 
     /// Typing with the system keyboard: one window on top and the app row down to the keyboard.
-    private var typing: Bool { keyboardUp && preference != .laptop }
+    /// The size the panes are laid out in (kept for choices made outside the GeometryReader).
+    @State private var screenSize: CGSize = .zero
+
+    /// Laptop is chosen and the screen is big enough for it (not the folded phone's cover screen).
+    private var laptopShowing: Bool {
+        preference == .laptop && min(screenSize.width, screenSize.height) >= PaneLayout.unfoldedMinShortSide
+    }
+
+    private var typing: Bool { keyboardUp && !laptopShowing }
 
     /// Which pane a window or app chosen from the row or list goes on.
-    private var targetPane: Int { typing || preference == .laptop ? 0 : model.focusedPane }
+    private var targetPane: Int { typing || laptopShowing ? 0 : model.focusedPane }
 
     private func openApp() {
         resumeTyping = keyboardUp
@@ -81,7 +89,11 @@ struct ContentView: View {
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
             }
-            .onAppear { model.updateLayout(layout, scale: displayScale, fill: fillScreen) }
+            .onAppear {
+                screenSize = geo.size
+                model.updateLayout(layout, scale: displayScale, fill: fillScreen)
+            }
+            .onChange(of: geo.size) { _, size in screenSize = size }
             .onChange(of: layout) { _, new in model.updateLayout(new, scale: displayScale, fill: fillScreen) }
             .onChange(of: fillScreen) { _, fill in model.updateLayout(layout, scale: displayScale, fill: fill) }
         }
@@ -106,7 +118,7 @@ struct ContentView: View {
             if !openingApp { keyboardUp = false }
         }
         // Bottom right (top right in Laptop); while typing it's at the end of the app row instead.
-        .overlay(alignment: preference == .laptop ? .topTrailing : .bottomTrailing) {
+        .overlay(alignment: laptopShowing ? .topTrailing : .bottomTrailing) {
             if !typing { controls }
         }
         .sheet(isPresented: $openingApp, onDismiss: {
@@ -225,7 +237,7 @@ struct ContentView: View {
                 Label("One window", systemImage: "rectangle").tag(LayoutPreference.single.rawValue)
                 Label("Two windows", systemImage: "rectangle.split.2x1.fill").tag(LayoutPreference.split.rawValue)
                 Label("Span when unfolded", systemImage: "arrow.left.and.right.square").tag(LayoutPreference.span.rawValue)
-                Label("Laptop (keyboard below)", systemImage: "laptopcomputer").tag(LayoutPreference.laptop.rawValue)
+                Label("Laptop (when open; one window when folded)", systemImage: "laptopcomputer").tag(LayoutPreference.laptop.rawValue)
             }
             if model.isConnected, !model.windowList.isEmpty {
                 windowMenu
@@ -238,7 +250,7 @@ struct ContentView: View {
             Toggle(isOn: $fillScreen) {
                 Label("Fill screen", systemImage: "arrow.up.left.and.arrow.down.right")
             }
-            if preference != .laptop {
+            if !laptopShowing {
                 Button {
                     keyboardUp.toggle()
                 } label: {

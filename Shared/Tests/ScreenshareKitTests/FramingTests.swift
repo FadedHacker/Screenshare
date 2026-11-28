@@ -139,9 +139,21 @@ final class LayoutTests: XCTestCase {
         // Big screens cap it, small ones get at least the minimum, and it never eats the keyboard.
         XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 900, height: 2000, preference: .laptop).appBar).height,
                        PaneLayout.appBarHeight.upperBound)
-        XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 400, height: 500, preference: .laptop).appBar).height,
+        // (Laptop needs a 600-point short side, so a wide hinge gap stands in for a short half.)
+        XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 700, height: 600, preference: .laptop, hingeWidth: 100).appBar).height,
                        PaneLayout.appBarHeight.lowerBound)
-        XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 400, height: 60, preference: .laptop).appBar).height, 10)
+        XCTAssertEqual(try XCTUnwrap(PaneLayout.make(width: 700, height: 600, preference: .laptop, hingeWidth: 540).appBar).height, 10)
+    }
+
+    func testLaptopFallsBackToOneWindowOnTheCoverScreen() {
+        // Folded: a narrow cover screen gets one full-screen window, no keyboard or app bar.
+        let folded = PaneLayout.make(width: 390, height: 844, preference: .laptop)
+        XCTAssertEqual(folded.posture, .single)
+        XCTAssertEqual(folded.frames, [PaneFrame(id: 0, x: 0, y: 0, width: 390, height: 844)])
+        XCTAssertNil(folded.keyboard)
+        XCTAssertNil(folded.appBar)
+        // Opened again: back to laptop.
+        XCTAssertEqual(PaneLayout.make(width: 700, height: 1000, preference: .laptop).posture, .laptop)
     }
 
     func testCenterCrop() {

@@ -1047,6 +1047,19 @@ final class SenderModel: ObservableObject {
             }
         }
         active[paneID] = ActiveStream(streamer: streamer, control: control)
+        // Apps often finish resizing a moment after they're asked to, so the frame read right after
+        // the resize can be the old one, and a fill crop worked out from it shows the window zoomed
+        // in. Read the real frame again once it has settled and fix the crop if it moved.
+        if pane.fill, let control {
+            Task { [weak self, weak streamer] in
+                for delay in [0.25, 1.0] {
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard let self, let streamer, self.active[paneID]?.streamer === streamer else { return }
+                    let settled = Self.crop(for: pane, windowFrame: control.frame)
+                    if settled != streamer.crop { streamer.updateCrop(settled) }
+                }
+            }
+        }
 
         let title = [window.owningApplication?.applicationName, window.title].compactMap { $0 }.joined(separator: " — ")
         queue.async { connection.send(.control(.streamStarted(paneID: paneID, title: title))) }

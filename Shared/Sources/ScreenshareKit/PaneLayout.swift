@@ -52,7 +52,9 @@ public struct PaneLayout: Equatable, Sendable {
         case .single: posture = .single
         case .split: posture = .split
         case .span: posture = unfolded ? .span : .single
-        case .laptop: posture = .laptop
+        // Laptop needs the big screen: on a folded phone's narrow cover screen, half of it is too
+        // small for a window, so it shows one window full screen until the phone is opened again.
+        case .laptop: posture = min(width, height) >= unfoldedMinShortSide ? .laptop : .single
         }
 
         let full = PaneFrame(id: 0, x: 0, y: 0, width: width, height: height)
