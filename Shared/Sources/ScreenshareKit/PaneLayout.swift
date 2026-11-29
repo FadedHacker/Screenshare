@@ -11,6 +11,14 @@ public struct PaneFrame: Equatable, Sendable {
     public var y: Double
     public var width: Double
     public var height: Double
+
+    public init(id: Int, x: Double, y: Double, width: Double, height: Double) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
 }
 
 public struct PaneLayout: Equatable, Sendable {

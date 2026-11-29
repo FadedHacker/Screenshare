@@ -10,6 +10,16 @@ final class PaneTouchView: UIView {
 
     private let content = UIView()
     private var videoLayer: CALayer?
+    /// Show the video turned a quarter turn clockwise (a landscape window on the folded cover
+    /// screen: turn the phone so its top points left). Touches map back through the rotation.
+    var sideways = false {
+        didSet {
+            guard sideways != oldValue else { return }
+            zoom = 1
+            offset = .zero
+            setNeedsLayout()
+        }
+    }
     private var zoom: CGFloat = 1
     private var offset = CGPoint.zero
     private var lastPinchCenter = CGPoint.zero
@@ -50,7 +60,13 @@ final class PaneTouchView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         content.transform = .identity
-        content.frame = bounds
+        if sideways {
+            // The content keeps the window's landscape shape; the rotation stands it in the view.
+            content.bounds = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
+            content.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        } else {
+            content.frame = bounds
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         videoLayer?.frame = content.bounds
@@ -107,15 +123,16 @@ final class PaneTouchView: UIView {
 
     @objc private func scrolled(_ g: UIPanGestureRecognizer) {
         guard g.state == .changed else { return }
-        let t = g.translation(in: self)
-        g.setTranslation(.zero, in: self)
-        // Finger travel in Mac-window terms: undo the local zoom. The position tells the Mac
-        // which part of the window (and which window) to scroll.
+        // Finger travel in the window's own terms: measuring in `content` undoes the local zoom
+        // and the sideways rotation. The position tells the Mac which part of the window to scroll.
+        let t = g.translation(in: content)
+        g.setTranslation(.zero, in: content)
         let (x, y) = position(g)
-        onInput?(.scroll(dx: Double(t.x / zoom), dy: Double(t.y / zoom), x: x, y: y))
+        onInput?(.scroll(dx: Double(t.x), dy: Double(t.y), x: x, y: y))
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        guard !sideways else { return } // Zoom is for the upright view only.
         let center = g.location(in: self)
         switch g.state {
         case .began:
@@ -144,12 +161,17 @@ final class PaneTouchView: UIView {
     // MARK: - Zoom
 
     private func clampOffset() {
+        guard !sideways else { offset = .zero; return }
         offset.x = min(0, max(bounds.width * (1 - zoom), offset.x))
         offset.y = min(0, max(bounds.height * (1 - zoom), offset.y))
     }
 
     /// Shows content point p at offset + zoom * p. UIView transforms pivot on the center, hence the correction.
     private func applyZoom() {
+        if sideways {
+            content.transform = CGAffineTransform(rotationAngle: .pi / 2)
+            return
+        }
         let c = CGPoint(x: bounds.midX, y: bounds.midY)
         content.transform = CGAffineTransform(translationX: offset.x + c.x * (zoom - 1), y: offset.y + c.y * (zoom - 1))
             .scaledBy(x: zoom, y: zoom)
@@ -158,18 +180,21 @@ final class PaneTouchView: UIView {
 
 struct PaneVideo: UIViewRepresentable {
     let renderer: PaneRenderer
+    var sideways = false
     let onInput: (InputKind) -> Void
 
     func makeUIView(context: Context) -> PaneTouchView {
         let view = PaneTouchView()
         view.attach(renderer.layer)
         view.onInput = onInput
+        view.sideways = sideways
         return view
     }
 
     func updateUIView(_ view: PaneTouchView, context: Context) {
         view.attach(renderer.layer)
         view.onInput = onInput
+        view.sideways = sideways
     }
 }
 

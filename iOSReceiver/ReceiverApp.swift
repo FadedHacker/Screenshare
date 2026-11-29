@@ -55,7 +55,26 @@ struct ContentView: View {
         preference == .laptop && min(screenSize.width, screenSize.height) >= PaneLayout.unfoldedMinShortSide
     }
 
-    private var typing: Bool { keyboardUp && !laptopShowing }
+    /// The typing layout (one window, app row down to the system keyboard) is for the other layouts;
+    /// Laptop has its own keyboard, and folded it shows the window sideways instead.
+    private var typing: Bool { keyboardUp && preference != .laptop }
+
+    /// Folded in Laptop: the Mac window keeps its laptop size and is shown turned sideways on the
+    /// cover screen, so folding and unfolding never resize anything on the Mac.
+    private func isSideways(_ size: CGSize) -> Bool {
+        preference == .laptop && min(size.width, size.height) < PaneLayout.unfoldedMinShortSide
+    }
+
+    /// Tells the model about a new layout, or, folded in Laptop, to keep the laptop one.
+    private func relayout(_ layout: PaneLayout, size: CGSize, fill: Bool) {
+        if isSideways(size) {
+            // With no laptop size yet (opened while folded), stream at the cover screen turned sideways.
+            let sideways = PaneLayout(posture: .single, frames: [PaneFrame(id: 0, x: 0, y: 0, width: size.height, height: size.width)])
+            model.keepForSideways(fallback: sideways, scale: displayScale, fill: fill, maxFPS: maxFPS)
+        } else {
+            model.updateLayout(layout, scale: displayScale, fill: fill, maxFPS: maxFPS)
+        }
+    }
 
     /// Which pane a window or app chosen from the row or list goes on.
     private var targetPane: Int { typing || laptopShowing ? 0 : model.focusedPane }
@@ -73,8 +92,9 @@ struct ContentView: View {
                 ? PaneLayout.typing(width: geo.size.width, height: geo.size.height, keyboardHeight: covered)
                 : PaneLayout.make(width: geo.size.width, height: geo.size.height, preference: preference)
             ZStack(alignment: .topLeading) {
+                let sideways = isSideways(geo.size)
                 ForEach(layout.frames, id: \.id) { frame in
-                    pane(frame.id)
+                    pane(frame.id, sideways: sideways)
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.x, y: frame.y)
                 }
@@ -97,11 +117,11 @@ struct ContentView: View {
             }
             .onAppear {
                 screenSize = geo.size
-                model.updateLayout(layout, scale: displayScale, fill: fillScreen, maxFPS: maxFPS)
+                relayout(layout, size: geo.size, fill: fillScreen)
             }
             .onChange(of: geo.size) { _, size in screenSize = size }
-            .onChange(of: layout) { _, new in model.updateLayout(new, scale: displayScale, fill: fillScreen, maxFPS: maxFPS) }
-            .onChange(of: fillScreen) { _, fill in model.updateLayout(layout, scale: displayScale, fill: fill, maxFPS: maxFPS) }
+            .onChange(of: layout) { _, new in relayout(new, size: geo.size, fill: fillScreen) }
+            .onChange(of: fillScreen) { _, fill in relayout(layout, size: geo.size, fill: fill) }
             // Opening the phone switches to Laptop, which has its own keyboard: put the system
             // keyboard away, or it stays up over the laptop keyboard and app row.
             .onChange(of: laptopShowing) { _, showing in if showing { keyboardUp = false } }
@@ -170,9 +190,9 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func pane(_ id: Int) -> some View {
+    private func pane(_ id: Int, sideways: Bool = false) -> some View {
         ZStack(alignment: .top) {
-            PaneVideo(renderer: model.renderers[id]) { model.send($0, pane: id) }
+            PaneVideo(renderer: model.renderers[id], sideways: sideways) { model.send($0, pane: id) }
             if let title = model.titles[id] {
                 TitleChip(title: title)
             } else if model.isConnected {

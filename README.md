@@ -49,8 +49,8 @@ Accessibility API ◀─ CGEvent input ◀──── TCP ◀─────  t
   - **Automatic:** two windows when unfolded, one when folded.
   - **One window**, **Two windows**, or **Span when unfolded**.
   - **Laptop:** one window above the fold, and a Mac keyboard with ⌘ ⌥ ⌃ ⇧ and a trackpad below
-    it. Folded, on the narrow cover screen, it shows one window full screen instead, and goes back
-    to Laptop when the phone opens. On the keyboard, tap a modifier for the next key or tap it twice to lock it. On the trackpad,
+    it. Folded, the window keeps its laptop size on the Mac and the cover screen shows it turned
+    sideways (turn the phone so its top points left), so folding and unfolding resize nothing. On the keyboard, tap a modifier for the next key or tap it twice to lock it. On the trackpad,
     one finger moves the cursor, tap clicks, a two-finger tap right-clicks, two fingers scroll, and
     hold-then-move drags. Between the window and the keyboard, a row of buttons (app icon and name)
     lists the Mac's open windows: tap one to show it above and bring it to the front on the Mac, so

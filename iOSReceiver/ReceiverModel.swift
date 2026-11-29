@@ -521,6 +521,14 @@ final class ReceiverModel: ObservableObject {
         }
     }
 
+    /// Folded in Laptop: keep streaming at the laptop window's size (the phone shows it sideways), so
+    /// the Mac resizes nothing on the way in or out. Only with no laptop layout yet is `fallback` sent.
+    func keepForSideways(fallback: PaneLayout, scale: Double, fill: Bool, maxFPS: Int) {
+        layoutTask?.cancel()
+        guard posture != .laptop || panes.isEmpty else { return }
+        updateLayout(fallback, scale: scale, fill: fill, maxFPS: maxFPS)
+    }
+
     private func applyLayout(_ layout: PaneLayout, scale: Double, fill: Bool, maxFPS: Int) {
         let newPanes = layout.paneInfos(scale: scale, maxFPS: maxFPS, fill: fill)
         guard newPanes != panes || layout.posture != posture else { return }
