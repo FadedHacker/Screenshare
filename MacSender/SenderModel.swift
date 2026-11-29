@@ -735,6 +735,7 @@ final class SenderModel: ObservableObject {
     /// The phone folded, unfolded or rotated: restart every stream at its pane's new size.
     private func apply(posture: Posture, panes newPanes: [PaneInfo]) {
         let newPanes = InputSanitizer.validPanes(newPanes)
+        DebugLog.log("layout \(posture): " + newPanes.map(DebugLog.describe).joined(separator: "; "))
         let old = assignments
         self.posture = posture
         self.panes = newPanes
@@ -1035,6 +1036,9 @@ final class SenderModel: ObservableObject {
             let size = StreamTuning.windowSize(for: pane, textScale: textScale,
                                                hostScale: WindowControl.backingScale(for: window.frame))
             frame = control?.resize(to: CGSize(width: size.width, height: size.height)) ?? frame
+            DebugLog.log("pane \(paneID) \(window.owningApplication?.applicationName ?? "?") window \(window.windowID): was \(DebugLog.describe(window.frame)), asked for \(DebugLog.fmt(size.width))x\(DebugLog.fmt(size.height)) pt, now \(DebugLog.describe(frame))\(control == nil ? " (no Accessibility window)" : "")")
+        } else if reused != nil {
+            DebugLog.log("pane \(paneID) restart window \(window.windowID) at \(DebugLog.describe(frame))")
         }
 
         let streamer = WindowStreamer(window: window, pane: pane, fps: fps, crop: Self.crop(for: pane, windowFrame: frame))
@@ -1065,6 +1069,7 @@ final class SenderModel: ObservableObject {
                         // Moving the crop on a running capture isn't enough: it was set up for the
                         // window's old size, and shows the wrong part of it (cut off on two sides,
                         // black on the others). Start over from a fresh snapshot of the window.
+                        DebugLog.log("pane \(paneID) window settled at \(DebugLog.describe(control.frame)); crop \(DebugLog.describe(shown)) -> \(DebugLog.describe(actual)), restarting")
                         await self.restartAtNewSize(pane: paneID, streamer: streamer)
                         return
                     }
@@ -1104,6 +1109,7 @@ final class SenderModel: ObservableObject {
         stream.injector.releaseAll()
         stream.streamer.stop()
         stream.control?.restore()
+        DebugLog.log("pane \(paneID) stopped\(stream.control == nil ? "" : ", window size restored")")
         if notify, let connection {
             netQueue.async { connection.send(.control(.streamStopped(paneID: paneID))) }
         }

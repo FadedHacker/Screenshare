@@ -28,6 +28,7 @@ struct SenderApp: App {
 
 struct SenderMenu: View {
     @EnvironmentObject private var model: SenderModel
+    @AppStorage(DebugLog.defaultsKey) private var debugLog = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -51,6 +52,17 @@ struct SenderMenu: View {
 
             Divider()
             HStack {
+                Toggle("Save debug info", isOn: $debugLog)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help("Writes a log and the frames sent to the phone to ~/Library/Logs/Screenshare")
+                    .onChange(of: debugLog) { _, on in
+                        if on { DebugLog.log("debug log on, \(model.connectedName.map { "connected to \($0)" } ?? "not connected")") }
+                    }
+                if debugLog {
+                    Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([DebugLog.folder]) }
+                        .font(.caption)
+                }
                 Spacer()
                 Button("Quit") {
                     // Put shared windows back to their own size first.

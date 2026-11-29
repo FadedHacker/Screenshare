@@ -23,6 +23,9 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     var onStop: ((Error?) -> Void)?
 
     private let queue = DispatchQueue(label: "capture.pane", qos: .userInteractive)
+    // Debug log (when on): the last frame geometry logged, and when the frame was last saved.
+    private var loggedFrameInfo = ""
+    private var lastSnapshot = Date.distantPast
     private var stream: SCStream?
     private var config = SCStreamConfiguration()
     private var encoder: VideoEncoder?
@@ -78,6 +81,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             let inside = bounds.isEmpty ? crop : crop.intersection(bounds)
             config.sourceRect = inside.isEmpty ? crop : inside
         }
+        DebugLog.log("capture start \(DebugLog.describe(pane)) window \(window.windowID): SCK content \(DebugLog.describe(filter.contentRect)) scale \(filter.pointPixelScale), sourceRect \(config.sourceRect.isNull ? "none" : DebugLog.describe(config.sourceRect))")
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         // Publish the stream before starting it, so a stop() during startCapture() can reach it.
@@ -125,6 +129,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         queue.async {
             self._crop = crop
             self.config.sourceRect = crop ?? .null
+            DebugLog.log("pane \(self.pane.id) crop moved to \(DebugLog.describe(crop))")
             self.stream?.updateConfiguration(self.config) { _ in }
         }
     }
@@ -145,6 +150,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lastBuffer = pixelBuffer
         lastFrameAt = Date()
+        if DebugLog.isOn { debugFrame(sampleBuffer, pixelBuffer) }
         refined = false
         encode(pixelBuffer)
     }
@@ -156,6 +162,23 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     // MARK: - Private
+
+    /// Logs where the window sits in the frame whenever that changes, and saves the frame now and then.
+    private func debugFrame(_ sample: CMSampleBuffer, _ buffer: CVPixelBuffer) {
+        if let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first {
+            let rect = (info[.contentRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+            let text = "pane \(pane.id) frame \(CVPixelBufferGetWidth(buffer))x\(CVPixelBufferGetHeight(buffer)): window drawn at \(DebugLog.describe(rect))"
+                + ", contentScale \(info[.contentScale] ?? "?"), scaleFactor \(info[.scaleFactor] ?? "?")"
+            if text != loggedFrameInfo {
+                loggedFrameInfo = text
+                DebugLog.log(text)
+            }
+        }
+        if lastFrameAt.timeIntervalSince(lastSnapshot) >= DebugLog.snapshotInterval {
+            lastSnapshot = lastFrameAt
+            DebugLog.snapshot(buffer, pane: pane.id)
+        }
+    }
 
     private func encode(_ buffer: CVPixelBuffer) {
         guard !lifecycle.isStopped else { return }

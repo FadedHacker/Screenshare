@@ -102,6 +102,12 @@ open Screenshare.xcodeproj
 
 Run the shared package's tests with `swift test --package-path Shared`.
 
+**Debugging:** tick **Save debug info** in the Mac's menu. The Mac then writes
+`~/Library/Logs/Screenshare/debug.log` (each layout the phone asks for, what each window was resized
+to, the part of it captured, and where the window lands in the video) and, every 2 s, `pane-0.png` /
+`pane-1.png`: the frame it's sending to each pane. That shows most layout problems without
+screenshots from the phone. Untick it when done; nothing is written while it's off.
+
 ## Status
 
 Both apps build unsigned and the shared tests pass; it hasn't been run on a device yet. The wire
