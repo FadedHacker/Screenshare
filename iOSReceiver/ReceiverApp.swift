@@ -44,6 +44,11 @@ struct ContentView: View {
     /// Typing with the system keyboard: one window on top and the app row down to the keyboard.
     /// The size the panes are laid out in (kept for choices made outside the GeometryReader).
     @State private var screenSize: CGSize = .zero
+    /// The window this view is in (not a global lookup: the phone has two screens).
+    @State private var windowBox = WindowBox()
+
+    /// The refresh rate of the screen this window is on now.
+    private var maxFPS: Int { windowBox.window?.windowScene?.screen.maximumFramesPerSecond ?? 60 }
 
     /// Laptop is chosen and the screen is big enough for it (not the folded phone's cover screen).
     private var laptopShowing: Bool {
@@ -85,17 +90,21 @@ struct ContentView: View {
                         .offset(x: keyboard.x, y: keyboard.y)
                 }
                 // Paused while the app list is open, so its search field keeps the keyboard.
-                KeyCatcher(isActive: Binding(get: { keyboardUp && !openingApp }, set: { keyboardUp = $0 })) { model.sendKey($0) }
+                KeyCatcher(isActive: Binding(get: { keyboardUp && !openingApp }, set: { keyboardUp = $0 }),
+                           windowBox: windowBox) { model.sendKey($0) }
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
             }
             .onAppear {
                 screenSize = geo.size
-                model.updateLayout(layout, scale: displayScale, fill: fillScreen)
+                model.updateLayout(layout, scale: displayScale, fill: fillScreen, maxFPS: maxFPS)
             }
             .onChange(of: geo.size) { _, size in screenSize = size }
-            .onChange(of: layout) { _, new in model.updateLayout(new, scale: displayScale, fill: fillScreen) }
-            .onChange(of: fillScreen) { _, fill in model.updateLayout(layout, scale: displayScale, fill: fill) }
+            .onChange(of: layout) { _, new in model.updateLayout(new, scale: displayScale, fill: fillScreen, maxFPS: maxFPS) }
+            .onChange(of: fillScreen) { _, fill in model.updateLayout(layout, scale: displayScale, fill: fill, maxFPS: maxFPS) }
+            // Opening the phone switches to Laptop, which has its own keyboard: put the system
+            // keyboard away, or it stays up over the laptop keyboard and app row.
+            .onChange(of: laptopShowing) { _, showing in if showing { keyboardUp = false } }
         }
         // The system keyboard floats over the video rather than shrinking it, which would restart the streams.
         .ignoresSafeArea(.keyboard)
@@ -108,7 +117,7 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            if !openingApp { keyboardTop = Self.keyboardTop(note) }
+            if !openingApp { keyboardTop = Self.keyboardTop(note, in: windowBox.window) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             if !openingApp { keyboardTop = nil }
@@ -151,14 +160,11 @@ struct ContentView: View {
         }
     }
 
-    /// The keyboard's top edge in the key window's coordinates (SwiftUI's global space), or nil if it's
-    /// off screen. The notification gives the frame in screen coordinates, which on a phone with two
-    /// screens (or in a resized window) aren't the window's, so convert rather than subtract.
-    private static func keyboardTop(_ note: Notification) -> CGFloat? {
-        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .flatMap(\.windows).first(where: \.isKeyWindow)
-        else { return nil }
+    /// The keyboard's top edge in this view's window coordinates (SwiftUI's global space), or nil if
+    /// it's off screen. The notification gives the frame in screen coordinates, which on a phone with
+    /// two screens (or in a resized window) aren't the window's, so convert rather than subtract.
+    private static func keyboardTop(_ note: Notification, in window: UIWindow?) -> CGFloat? {
+        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window else { return nil }
         let local = window.convert(end, from: window.screen.coordinateSpace)
         return local.minY < window.bounds.maxY - 1 ? local.minY : nil
     }

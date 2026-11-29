@@ -2,15 +2,25 @@ import ScreenCaptureKit
 import ScreenshareKit
 import SwiftUI
 
+/// Owns the model and starts it at launch, so the Mac looks for (and connects to) the paired
+/// phone right away, without the menu having to be opened first.
+@MainActor
+final class SenderAppDelegate: NSObject, NSApplicationDelegate {
+    let model = SenderModel()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        model.start()
+    }
+}
+
 @main
 struct SenderApp: App {
-    @StateObject private var model = SenderModel()
+    @NSApplicationDelegateAdaptor(SenderAppDelegate.self) private var delegate
 
     var body: some Scene {
         MenuBarExtra("Screenshare", systemImage: "iphone.and.arrow.forward") {
             SenderMenu()
-                .environmentObject(model)
-                .task { model.start() }
+                .environmentObject(delegate.model)
         }
         .menuBarExtraStyle(.window)
     }

@@ -173,9 +173,22 @@ struct PaneVideo: UIViewRepresentable {
     }
 }
 
+/// The window a SwiftUI view is in, kept up to date by `KeyCatcher`. On a phone with two screens
+/// the app moves between windows' screens, so screen facts (keyboard position, refresh rate) are
+/// read from this window rather than from global app state.
+final class WindowBox {
+    weak var window: UIWindow?
+}
+
 /// Invisible view that owns the software keyboard and forwards typing to the Mac.
 final class KeyCatcherView: UIView, UIKeyInput {
     var onInput: ((InputKind) -> Void)?
+    var windowBox: WindowBox?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        windowBox?.window = window
+    }
 
     override var canBecomeFirstResponder: Bool { true }
     var hasText: Bool { true }
@@ -236,16 +249,21 @@ final class KeyCatcherView: UIView, UIKeyInput {
 
 struct KeyCatcher: UIViewRepresentable {
     @Binding var isActive: Bool
+    /// Filled with the window this view is in.
+    var windowBox: WindowBox?
     let onInput: (InputKind) -> Void
 
     func makeUIView(context: Context) -> KeyCatcherView {
         let view = KeyCatcherView()
         view.onInput = onInput
+        view.windowBox = windowBox
         return view
     }
 
     func updateUIView(_ view: KeyCatcherView, context: Context) {
         view.onInput = onInput
+        view.windowBox = windowBox
+        windowBox?.window = view.window
         DispatchQueue.main.async {
             if isActive, !view.isFirstResponder {
                 if !view.becomeFirstResponder() { isActive = false }
