@@ -56,21 +56,28 @@ struct ContentView: View {
     }
 
     /// The typing layout (one window, app row down to the system keyboard) is for the other layouts;
-    /// Laptop has its own keyboard, and folded it shows the window sideways instead.
+    /// Laptop has its own keyboard, and folded it shows the window full screen instead.
     private var typing: Bool { keyboardUp && preference != .laptop }
 
-    /// Folded in Laptop: the Mac window keeps its laptop size and is shown turned sideways on the
-    /// cover screen, so folding and unfolding never resize anything on the Mac.
-    private func isSideways(_ size: CGSize) -> Bool {
+    /// Folded in Laptop: the cover screen shows the Mac window edge to edge, as a landscape window.
+    private func foldedLaptop(_ size: CGSize) -> Bool {
         preference == .laptop && min(size.width, size.height) < PaneLayout.unfoldedMinShortSide
     }
 
-    /// Tells the model about a new layout, or, folded in Laptop, to keep the laptop one.
+    /// Folded in Laptop with the phone held upright: the landscape window is drawn turned a quarter
+    /// turn (turn the phone so its top points left). Held sideways, the screen is already landscape.
+    private func isSideways(_ size: CGSize) -> Bool {
+        foldedLaptop(size) && size.height > size.width
+    }
+
+    /// Tells the model about a new layout. Folded in Laptop, the window is always streamed at the
+    /// cover screen's landscape shape, filled edge to edge, so turning the phone restarts nothing.
     private func relayout(_ layout: PaneLayout, size: CGSize, fill: Bool) {
-        if isSideways(size) {
-            // With no laptop size yet (opened while folded), stream at the cover screen turned sideways.
-            let sideways = PaneLayout(posture: .single, frames: [PaneFrame(id: 0, x: 0, y: 0, width: size.height, height: size.width)])
-            model.keepForSideways(fallback: sideways, scale: displayScale, fill: fill, maxFPS: maxFPS)
+        if foldedLaptop(size) {
+            let landscape = PaneLayout(posture: .single, frames: [PaneFrame(id: 0, x: 0, y: 0,
+                                                                            width: max(size.width, size.height),
+                                                                            height: min(size.width, size.height))])
+            model.updateLayout(landscape, scale: displayScale, fill: true, maxFPS: maxFPS)
         } else {
             model.updateLayout(layout, scale: displayScale, fill: fill, maxFPS: maxFPS)
         }
@@ -128,7 +135,7 @@ struct ContentView: View {
         }
         // The system keyboard floats over the video rather than shrinking it, which would restart the streams.
         .ignoresSafeArea(.keyboard)
-        .ignoresSafeArea(.container, edges: fillScreen ? .all : [])
+        .ignoresSafeArea(.container, edges: fillScreen || foldedLaptop(screenSize) ? .all : [])
         .background(Color.black.ignoresSafeArea())
         .overlay {
             // While open to pairing: always before the first Mac pairs, or when asked for.
