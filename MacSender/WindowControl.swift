@@ -2,6 +2,11 @@ import AppKit
 import ApplicationServices
 import ScreenshareKit
 
+/// The CGWindowID of an Accessibility window. Private, but long-standing and widely used (window
+/// managers rely on it); without it a window can only be guessed from its frame.
+@_silgen_name("_AXUIElementGetWindow")
+private func axWindowID(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 /// Moves and resizes another app's window through the Accessibility API, so it takes the shape of
 /// the phone pane it's shown on. Needs Accessibility permission.
 final class WindowControl {
@@ -16,13 +21,20 @@ final class WindowControl {
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
-    /// Finds the AX window whose frame best matches `frame` (global, top-left origin).
-    init?(pid: pid_t, frame: CGRect) {
+    /// Finds the AX window with this window ID; failing that, the one whose frame best matches
+    /// `frame` (global, top-left origin). Matching by ID matters: apps keep extra (hidden or
+    /// same-sized) windows, and the frame on hand can be seconds old, so a guess can resize and
+    /// measure the wrong window.
+    init?(pid: pid_t, windowID: CGWindowID, frame: CGRect) {
         let app = AXUIElementCreateApplication(pid)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement], !windows.isEmpty else { return nil }
-        let best = windows.min { a, b in
+        let exact = windows.first { element in
+            var id: CGWindowID = 0
+            return axWindowID(element, &id) == .success && id == windowID
+        }
+        let best = exact ?? windows.min { a, b in
             Self.distance(Self.frame(of: a), frame) < Self.distance(Self.frame(of: b), frame)
         }
         guard let best else { return nil }

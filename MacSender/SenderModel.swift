@@ -832,7 +832,7 @@ final class SenderModel: ObservableObject {
               let pid = window.owningApplication?.processID else { return }
         let panesShowing = assignments.filter { $0.value == windowID }.map(\.key)
         // Reuse the pane's control if it's streaming (it knows the window's original size); else find it.
-        let control = panesShowing.compactMap { active[$0]?.control }.first ?? WindowControl(pid: pid, frame: window.frame)
+        let control = panesShowing.compactMap { active[$0]?.control }.first ?? WindowControl(pid: pid, windowID: window.windowID, frame: window.frame)
         if let pane = panesShowing.first { stopStream(pane: pane, notify: false) }
         guard control?.close() == true else {
             errorMessage = "Couldn't close that window. It may not have a close button."
@@ -1029,7 +1029,7 @@ final class SenderModel: ObservableObject {
         var control: WindowControl?
         var frame: CGRect? = window.frame
         if let pid = window.owningApplication?.processID {
-            control = WindowControl(pid: pid, frame: window.frame)
+            control = WindowControl(pid: pid, windowID: window.windowID, frame: window.frame)
             let size = StreamTuning.windowSize(for: pane, textScale: textScale,
                                                hostScale: WindowControl.backingScale(for: window.frame))
             frame = control?.resize(to: CGSize(width: size.width, height: size.height)) ?? frame
@@ -1047,16 +1047,19 @@ final class SenderModel: ObservableObject {
             }
         }
         active[paneID] = ActiveStream(streamer: streamer, control: control)
-        // Apps often finish resizing a moment after they're asked to, so the frame read right after
-        // the resize can be the old one, and a fill crop worked out from it shows the window zoomed
-        // in. Read the real frame again once it has settled and fix the crop if it moved.
+        // A fill crop is worked out from the window's size, but apps finish resizing a moment after
+        // they're asked to, and can be resized later (by the app or by hand). A crop larger than
+        // the window shows it small in a corner. Keep re-reading the real size while this stream
+        // runs, quickly at first, and fix the crop whenever it no longer matches.
         if pane.fill, let control {
             Task { [weak self, weak streamer] in
-                for delay in [0.25, 1.0] {
+                var delay = 0.25
+                while true {
                     try? await Task.sleep(for: .seconds(delay))
                     guard let self, let streamer, self.active[paneID]?.streamer === streamer else { return }
-                    let settled = Self.crop(for: pane, windowFrame: control.frame)
-                    if settled != streamer.crop { streamer.updateCrop(settled) }
+                    let actual = Self.crop(for: pane, windowFrame: control.frame)
+                    if actual != streamer.crop { streamer.updateCrop(actual) }
+                    delay = min(delay * 2, 2)
                 }
             }
         }
