@@ -1021,14 +1021,16 @@ final class SenderModel: ObservableObject {
         }
     }
 
-    private func startStream(pane paneID: Int) {
+    /// `reusing` is the window control of a stream being restarted at the window's new size: the
+    /// window is already resized, and the control remembers its size from before Screenshare.
+    private func startStream(pane paneID: Int, reusing reused: WindowControl? = nil) {
         guard let connection, let pane = panes.first(where: { $0.id == paneID }),
               let windowID = assignments[paneID],
               let window = windows.first(where: { $0.windowID == windowID }) else { return }
 
-        var control: WindowControl?
-        var frame: CGRect? = window.frame
-        if let pid = window.owningApplication?.processID {
+        var control: WindowControl? = reused
+        var frame: CGRect? = reused?.frame ?? window.frame
+        if reused == nil, let pid = window.owningApplication?.processID {
             control = WindowControl(pid: pid, windowID: window.windowID, frame: window.frame)
             let size = StreamTuning.windowSize(for: pane, textScale: textScale,
                                                hostScale: WindowControl.backingScale(for: window.frame))
@@ -1058,7 +1060,14 @@ final class SenderModel: ObservableObject {
                     try? await Task.sleep(for: .seconds(delay))
                     guard let self, let streamer, self.active[paneID]?.streamer === streamer else { return }
                     let actual = Self.crop(for: pane, windowFrame: control.frame)
-                    if actual != streamer.crop { streamer.updateCrop(actual) }
+                    if let actual, let shown = streamer.crop,
+                       abs(actual.width - shown.width) > 1 || abs(actual.height - shown.height) > 1 {
+                        // Moving the crop on a running capture isn't enough: it was set up for the
+                        // window's old size, and shows the wrong part of it (cut off on two sides,
+                        // black on the others). Start over from a fresh snapshot of the window.
+                        await self.restartAtNewSize(pane: paneID, streamer: streamer)
+                        return
+                    }
                     delay = min(delay * 2, 2)
                 }
             }
@@ -1075,6 +1084,18 @@ final class SenderModel: ObservableObject {
                 if self.active[paneID]?.streamer === streamer { self.assign(nil, to: paneID) }
             }
         }
+    }
+
+    /// Restarts a pane's capture after its window changed size, keeping the window as it is now.
+    private func restartAtNewSize(pane paneID: Int, streamer: WindowStreamer) async {
+        guard let stream = active[paneID], stream.streamer === streamer else { return }
+        active[paneID] = nil
+        stream.injector.releaseAll()
+        stream.streamer.stop()
+        await refreshWindows()
+        // Something else took the pane meanwhile (new layout, another window): leave it to that.
+        guard active[paneID] == nil else { return }
+        startStream(pane: paneID, reusing: stream.control)
     }
 
     private func stopStream(pane paneID: Int, notify: Bool) {

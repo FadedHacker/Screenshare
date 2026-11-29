@@ -70,9 +70,14 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         config.showsCursor = true
         config.queueDepth = 5
         config.backgroundColor = .black
-        if let crop = queue.sync(execute: { _crop }) { config.sourceRect = crop }
-
         let filter = SCContentFilter(desktopIndependentWindow: window)
+        // The crop is worked out from the window's frame as Accessibility reports it; keep it
+        // inside the window as ScreenCaptureKit sees it, or the part past the edge shows as black.
+        if let crop = queue.sync(execute: { _crop }) {
+            let bounds = CGRect(origin: .zero, size: filter.contentRect.size)
+            let inside = bounds.isEmpty ? crop : crop.intersection(bounds)
+            config.sourceRect = inside.isEmpty ? crop : inside
+        }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         // Publish the stream before starting it, so a stop() during startCapture() can reach it.
